@@ -1,0 +1,17 @@
+# Local tooling and credentials
+local.properties
+.idea/
+.hvigor/
+oh_modules/
+**/oh_modules/
+**/build/
+*.p12
+*.p7b
+*.cer
+*.jks
+*.keystore
+.DS_Store
+/dist/
+/tools/research-v2/
+/screenshots/
+*.log

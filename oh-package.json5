@@ -1,0 +1,8 @@
+{
+  "modelVersion": "6.0.0",
+  "name": "qishui-wallpaper",
+  "version": "1.0.0",
+  "description": "汽水壁纸 HarmonyOS ArkWeb 应用",
+  "dependencies": {},
+  "devDependencies": {}
+}
