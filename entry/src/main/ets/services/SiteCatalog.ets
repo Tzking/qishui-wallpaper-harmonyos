@@ -1,0 +1,127 @@
+// Extract only public, rendered page content. No network, module execution, or page mutation.
+// Cards without a public detail URL retain their actual source page. The native UI
+// opens the matching card in the same live Web session instead of inventing routes.
+export class SiteCatalog {
+  static extractionScript(): string {
+    return `(() => {
+      const empty = () => JSON.stringify({ items: [], hasMore: false });
+      if (location.protocol !== 'https:' || location.hostname !== 'qishuibizhi.com') return empty();
+      const clean = value => String(value || '').replace(/\\s+/g, ' ').trim();
+      const visible = node => {
+        if (!node || !node.isConnected || node.hidden || node.getAttribute('aria-hidden') === 'true') return false;
+        const style = getComputedStyle(node);
+        return style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0;
+      };
+      const publicImage = value => {
+        try {
+          const url = new URL(value, location.href);
+          if (url.protocol !== 'https:' || /(?:download|ticket|token|signature|credential)/i.test(url.pathname + url.search)) return '';
+          return url.href;
+        } catch (_) { return ''; }
+      };
+      const publicLink = anchor => {
+        if (!anchor) return '';
+        try {
+          const url = new URL(anchor.getAttribute('href') || '', location.href);
+          if (url.protocol !== 'https:' || url.hostname !== 'qishuibizhi.com') return '';
+          if (/\\/(?:api|account|favorites|download|search|tools|privacy|userProtocol|disclaimer)(?:\\/|$)/i.test(url.pathname)) return '';
+          if (/(?:ticket|token|signature|credential)/i.test(url.search)) return '';
+          if (url.href === location.href || url.pathname === '/' && !url.search) return '';
+          return url.href;
+        } catch (_) { return ''; }
+      };
+      const hash = value => {
+        let n = 2166136261;
+        for (let i = 0; i < value.length; i++) n = Math.imul(n ^ value.charCodeAt(i), 16777619);
+        return (n >>> 0).toString(16);
+      };
+      const selected = document.querySelector('.home-tabs button[role="tab"][aria-selected="true"], .gallery-tabs [aria-selected="true"], .gallery-tabs .active, .home-tabs .active, .gallery-tabs button.active');
+      const defaultCategory = clean(selected && selected.textContent);
+      let cards = Array.from(document.querySelectorAll('.wallpaper-card'));
+      if (!cards.length) cards = Array.from(document.querySelectorAll('.wallpaper-grid img, .feed-grid img, .feed-masonry img')).map(img => img.closest('article, a[href], [role="listitem"]') || img.parentElement);
+      const items = [];
+      const seen = new Set();
+      for (const card of cards.slice(-300)) {
+        if (!visible(card)) continue;
+        const image = card.matches('img') ? card : card.querySelector('img');
+        if (!image || !visible(image)) continue;
+        const thumbnail = publicImage(image.currentSrc || image.getAttribute('src'));
+        if (!thumbnail || /(?:^|\\/)logo\\.[a-z]+(?:$|\\?)/i.test(thumbnail)) continue;
+        // The rendered resolution is the wallpaper's size; naturalWidth is only
+        // the CDN thumbnail size and may still be zero while an image is loading.
+        const resolution = card.querySelector('.resolution');
+        const dimensions = clean(resolution ? resolution.textContent : card.textContent).match(/(\\d{2,6})\\s*[×xX*]\\s*(\\d{2,6})/);
+        const width = dimensions ? Number(dimensions[1]) : Number(image.naturalWidth || image.getAttribute('width') || 0);
+        const height = dimensions ? Number(dimensions[2]) : Number(image.naturalHeight || image.getAttribute('height') || 0);
+        if (width > 0 && height > 0 && width < 100 && height < 100) continue;
+        const anchor = card.matches('a[href]') ? card : card.querySelector('a[href]') || image.closest('a[href]');
+        const detailUrl = publicLink(anchor);
+        const url = detailUrl || location.origin + location.pathname + location.search;
+        const caption = card.querySelector('.card-caption, figcaption, h2, h3, [class*="title"]');
+        const title = clean(image.getAttribute('alt') || caption && caption.textContent || card.getAttribute('aria-label') || card.getAttribute('title'));
+        const key = detailUrl || thumbnail;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({ id: clean(card.getAttribute('data-id') || card.getAttribute('data-resource-id')) || 'dom-' + hash(key), title, thumbnail, url, category: defaultCategory, width: Number.isFinite(width) ? width : 0, height: Number.isFinite(height) ? height : 0 });
+        if (items.length >= 300) break;
+      }
+      const more = Array.from(document.querySelectorAll('.load-more, button, a[rel="next"]')).find(node => visible(node) && (node.matches('.load-more, a[rel="next"]') || /加载更多|下一页|更多壁纸/.test(clean(node.textContent))) && !node.disabled && node.getAttribute('aria-disabled') !== 'true' && !/没有更多|已到底|全部加载|暂无更多/.test(clean(node.textContent)));
+      return JSON.stringify({ items, hasMore: Boolean(more) });
+    })()`;
+  }
+
+  // Trigger the same public tab that a visitor can click; no internal routing API.
+  static categoryScript(name: string): string {
+    if (name !== '手机壁纸' && name !== '电脑壁纸' && name !== '头像') {
+      return 'false';
+    }
+    return `(() => {
+      if (location.protocol !== 'https:' || location.hostname !== 'qishuibizhi.com') return false;
+      const name = ${JSON.stringify(name)};
+      const button = Array.from(document.querySelectorAll('.home-tabs button[role="tab"]')).find(node => node.textContent.trim() === name);
+      if (!button || button.disabled) return false;
+      if (button.getAttribute('aria-selected') === 'true') return true;
+      button.click();
+      return true;
+    })()`;
+  }
+
+  // Open a public card's normal preview in the same live session.
+  static openCardScript(thumbnail: string): string {
+    return `(() => {
+      if (location.protocol !== 'https:' || location.hostname !== 'qishuibizhi.com') return false;
+      const target = ${JSON.stringify(thumbnail)};
+      const image = Array.from(document.querySelectorAll('.wallpaper-card img, .wallpaper-grid img, .feed-grid img, .feed-masonry img'))
+        .find(node => (node.currentSrc || node.src) === target);
+      if (!image) return false;
+      const card = image.closest('.wallpaper-card');
+      const button = image.closest('.card-image-button, button, a') || (card && card.querySelector('.card-image-button, button, a'));
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`;
+  }
+
+  static closeCardScript(): string {
+    return `(() => {
+      if (location.protocol !== 'https:' || location.hostname !== 'qishuibizhi.com') return false;
+      const dialog = document.querySelector('dialog.detail-modal[open]');
+      if (!dialog) return false;
+      const button = dialog.querySelector('button[aria-label*="关闭"], button[title*="关闭"], .modal-close, .close-button');
+      if (button) button.click();
+      else dialog.close();
+      return true;
+    })()`;
+  }
+
+  // The site observes its public bottom sentinel through normal document scrolling.
+  static loadMoreScript(): string {
+    return `(() => {
+      if (location.protocol !== 'https:' || location.hostname !== 'qishuibizhi.com') return false;
+      const root = document.scrollingElement;
+      if (!root) return false;
+      root.scrollTop = root.scrollHeight;
+      return true;
+    })()`;
+  }
+}
