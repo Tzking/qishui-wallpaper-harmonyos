@@ -1,6 +1,6 @@
 # 第二版验证记录
 
-日期：2026-11-24（Asia/Hong_Kong）。版本：2.0.0 / versionCode 2000000；包名：`com.qishui.wallpaper`。
+日期：2026-11-24（Asia/Hong_Kong）。当前版本：2.0.1 / versionCode 2000001；包名：`com.qishui.wallpaper`。包含原 2.0.0 验证记录及本次增量验证。
 
 ## 构建
 
@@ -56,21 +56,25 @@ node tools/test-services.mjs
 
 浏览器验证使用实际 SiteCatalog helper；原生界面仍必须在 ArkWeb 设备环境中复核。部分站点图片在浏览器中本身会显示暂时无法加载；应用不生成替代内容。
 
-## 真机安装：被缺少签名阻挡
+## 2.0.1 增量验证：27/27 回归通过
 
-已发现连接的手机，且设备安装有第一版 `com.qishui.wallpaper` / 1.0.0。尝试覆盖安装第二版：
+执行 `node --test tools/test-services.mjs tools/test-wallpaper-data-source.mjs tools/test-public-images.mjs`，27 项通过、0 失败：
 
-```text
-hdc install -r entry/build/default/outputs/default/entry-default-unsigned.hap
-```
+- 原持久化回归 10 项。
+- 懒加载数据源 6 项：分页增量通知与通知时点的数据数量、相同轮询不重建卡片、同 ID 图片更新、筛选/重排、倒序删除和监听解绑。
+- 图片与预览服务 11 项：保留公开图片变换参数、匿名请求无 Referer/Cookie/Authorization、5MB 响应上限、403/HTML/超限响应拒绝且不缓存、保持比例与最大 1024² 解码、并发 3、队列上限 24、取消排队/中止 HTTP、8MB/48 条 LRU、预览完整写入/短写清理/并发保护/资源释放。
 
-设备明确返回：
+上述测试转译实际服务并模拟 SDK；不执行真实 ArkUI 布局、PixelMap 解码或设备 HTTP。最终集成版本通过 ArkTS、资源编译、HAP 打包与 PackingCheck。仍有 SDK 异常处理提示、`ImagePacker.packing` 弃用提示和未配置签名提示。
 
-```text
-code:9568320 error: no signature file.
-```
+官网 HTML 的 favicon 与 apple-touch-icon 均指向 `/logo.png`。两处应用图标资源改为该 384×384 PNG，SHA256 为 `F2AA7E26B434430BBCC5D0EAFCB054E0749351726BDB47439C96740288224E4A`。
 
-因此第二版没有在该设备上安装或启动；设备上的第一版和数据保留。当前工程没有开发者签名配置，不能把本次结果描述为真机通过，也没有真实第二版应用截图。需在 DevEco Studio 配置与第一版匹配的签名身份后继续运行。
+公开图片补充实测：新匿名 Edge 首页样本 8 张 JPEG 均加载；其中前 4 张匿名普通 GET 均为 HTTP 200 / image/jpeg；同一 4 张添加 `Referer: https://qishuibizhi.com/` 后均为 HTTP 403 / text/html。此结果说明不应盲目添加 Referer，不能据此断言旧版真机缺图根因就是 Referer。旧版 WaterFlow 直接 ForEach 载入至多 500 张远程图且没有失败状态，是本次确认并修正的资源与可观测性风险。
+
+## 无线设备观察与验收边界
+
+用户后续自行签装了 2.0.0。此次连接 `<test-device>`，核对已安装版本为 2.0.0 / 2000000，并启动既有应用观察、截图与读取相关日志。初始截图可见旧版深色背景底部的白色手势区。后续截图为黑屏，不能据此判定应用崩溃；相关图片错误过滤日志没有给出明确根因。
+
+遵照用户要求，此次未执行签名、安装、卸载或清除设备数据。交付的 2.0.1 为未签名 HAP，尚未部署到设备；不能把编译/模拟测试描述为新悬浮导航、图片显示或沉浸效果已经真机通过。需用户使用原有签名身份签装后继续验收。
 
 ## 签名后的设备验收清单
 

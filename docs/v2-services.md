@@ -50,7 +50,11 @@ static async saveCachedWallpapers(context: common.UIAbilityContext, items: Wallp
 
 ## 下载与文件
 
-`PreviewDownload` 用 NetworkKit 获取公开缩略图，检查 HTTP 200、25 MiB 响应大小与 5000 万像素上限，通过 ImageKit 重新编码 JPEG。先写 `.part`，成功后改名为带“预览”的文件。源图不会被标为原图。
+2.0.1 中 `PublicImageLoader` 统一通过 NetworkKit 匿名获取公开缩略图，不添加 Referer、Cookie 或 Authorization，保留 URL 的公开图片变换参数。检查 HTTP 200、5 MiB 响应上限、JPEG/PNG/WebP/GIF 文件头与 5000 万源像素上限。任务并发最多 3、排队最多 24，压缩字节 LRU 最多 8 MiB 且 48 项；不缓存共享 PixelMap。每个消费者最多解码 1024×1024 RGBA 且保持宽高比，必须释放自己的 PixelMap。
+
+`PublicThumbnail` 仅可见时请求；离屏、销毁或 URL 更新时取消 HTTP/排队并释放资源，通过 generation 丢弃过期结果。失败显示原因与独立重试按钮。`WallpaperDataSource` 配合 WaterFlow 的 LazyForEach / cachedCount(2)，避免为至多 500 条缓存同时创建图片；追加、更新、删除通知保持数据与索引一致，筛选或重排时重新载入。
+
+`PreviewDownload` 共用上述链路，把受限 PixelMap 重新编码 JPEG。保存单并发，先写 `.part` 并核实完整写入，成功后改名为带“预览”的文件；失败清理临时文件并释放文件、编码器与 PixelMap。源图不会被标为原图。
 
 `WebPortal` 的 WebDownloadDelegate 保留网站实际下载流程；下载临时文件同样先用 `.part`，完成后改名。`DownloadStore` 扫描应用私有壁纸目录、排除临时文件、按修改时间排序，使用 DocumentViewPicker 和文件复制导出。只申请 INTERNET 权限，不申请全盘文件访问。
 

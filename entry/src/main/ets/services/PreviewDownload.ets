@@ -1,58 +1,47 @@
 import { common } from '@kit.AbilityKit';
-import { http } from '@kit.NetworkKit';
 import { image } from '@kit.ImageKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { Wallpaper } from '../models/Wallpaper';
 import { DownloadStore } from './DownloadStore';
+import { PublicImageLoader } from './PublicImageLoader';
 
 export class PreviewDownload {
-  // Public preview only. Original files continue through the site's authorized flow.
+  private static busy: boolean = false;
+
+  // Public preview only, decoded to at most 1024x1024. Original files continue
+  // through the site's authorized flow. Share the anonymous loader and its limits.
   static async save(context: common.UIAbilityContext, item: Wallpaper): Promise<void> {
-    if (!/^https:\/\//i.test(item.thumbnail)) {
-      throw new Error('No HTTPS preview');
-    }
-    const client = http.createHttp();
+    if (PreviewDownload.busy) { throw new Error('预览正在保存'); }
+    PreviewDownload.busy = true;
     try {
-      const response = await client.request(item.thumbnail, {
-        method: http.RequestMethod.GET,
-        expectDataType: http.HttpDataType.ARRAY_BUFFER,
-        connectTimeout: 15000,
-        readTimeout: 30000
-      });
-      if (response.responseCode !== 200 || !(response.result instanceof ArrayBuffer) ||
-        response.result.byteLength > 25 * 1024 * 1024) {
-        throw new Error('Preview request failed');
-      }
-      const source = image.createImageSource(response.result);
+      const pixels = await PublicImageLoader.load(item.thumbnail, 1024, 1024);
       try {
-        const info = await source.getImageInfo();
-        if (info.size.width * info.size.height > 50000000) {
-          throw new Error('Preview is too large');
-        }
-        const pixelMap = await source.createPixelMap();
+        const packer = image.createImagePacker();
         try {
-          const packer = image.createImagePacker();
+          const bytes = await packer.packing(pixels, { format: 'image/jpeg', quality: 95 });
+          const filePath = DownloadStore.createPath(context, `${item.title || '汽水壁纸'}_预览.jpg`);
+          const partial = `${filePath}.part`;
           try {
-            const bytes = await packer.packing(pixelMap, { format: 'image/jpeg', quality: 95 });
-            const filePath = DownloadStore.createPath(context, `${item.title || '汽水壁纸'}_预览.jpg`);
-            const file = fs.openSync(`${filePath}.part`, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+            const file = fs.openSync(partial, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
             try {
-              fs.writeSync(file.fd, bytes);
+              const written = fs.writeSync(file.fd, bytes);
+              if (written !== bytes.byteLength) { throw new Error('预览写入不完整'); }
             } finally {
               fs.closeSync(file);
             }
-            fs.renameSync(`${filePath}.part`, filePath);
-          } finally {
-            await packer.release();
+            fs.renameSync(partial, filePath);
+          } catch (error) {
+            try { if (fs.accessSync(partial)) { fs.unlinkSync(partial); } } catch (_) {}
+            throw error as Error;
           }
         } finally {
-          await pixelMap.release();
+          await packer.release();
         }
       } finally {
-        await source.release();
+        await pixels.release();
       }
     } finally {
-      client.destroy();
+      PreviewDownload.busy = false;
     }
   }
 }

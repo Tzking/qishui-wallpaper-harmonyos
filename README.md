@@ -1,6 +1,15 @@
-# 汽水壁纸 · HarmonyOS 2.0
+# 汽水壁纸 · HarmonyOS 2.0.1
 
 基于 https://qishuibizhi.com/ 的 HarmonyOS Stage 应用，使用 ArkTS / ArkUI / ArkWeb。第二版将发现、瀑布流卡片、详情、本地收藏、下载管理和个性化设置放在 HAP 内由 ArkUI 实现；网站服务负责内容来源、账号与原图授权。
+
+## 2.0.1 修订
+
+- 应用与启动图标改为官网 `https://qishuibizhi.com/logo.png` 的红底白色汽水杯原图，保留原有资源引用。
+- 原生页面全屏绘制，系统栏透明，并依据状态栏、挖孔和手势区动态避让；深色背景延伸至底部手势区。
+- 底部导航改为居中悬浮胶囊，圆角、背景模糊和轻阴影；跟随主题与强调色，内容留出操作空间；键盘显示时收起导航。
+- 壁纸采用 LazyForEach 懒加载、最多 3 个并发任务、受限缩略解码、8MB 压缩图片内存缓存。离屏取消请求并释放 PixelMap，加载失败显示原因并支持重试。
+- 详情与“保存预览”共用公开图片加载链路；保存预览的长边最多 1024 像素。没有给 CDN 请求添加站点 Referer 或会话凭据。
+- 修复切换导航时标题/数量和详情收藏图标可能保留旧显示的问题。
 
 ## 第二版功能
 
@@ -38,7 +47,7 @@
 
 最低兼容与目标配置为 **HarmonyOS 5.0.0 / API 12**。本次编译环境是 **HarmonyOS 26.0.1 Beta1 / Hvigor 6.26.20**。旧版 SDK、不同设备上的运行兼容性尚未全面实测。
 
-**本次交付的 HAP 未签名，不能直接覆盖已签名的第一版。** 当前设备更新尝试返回 `9568320: no signature file`，因此第二版尚未完成真机 UI 验收。工程不包含开发者证书、私钥或设备签名信息。
+**本次交付的 2.0.1 HAP 未签名，签名与安装由用户完成。** 已通过无线调试连接设备 `<test-device>`，确认设备上已有用户安装的 2.0.0，并观察到旧版深色界面的白色手势区。没有安装、卸载或清除设备数据；2.0.1 的图片显示、浮动导航和沉浸效果仍待用户签装后验收。工程不包含开发者证书、私钥或设备签名信息。
 
 ## 构建与测试（Windows）
 
@@ -46,10 +55,10 @@
 
 ```powershell
 node tools/build.mjs
-node tools/test-services.mjs
+node --test tools/test-services.mjs tools/test-wallpaper-data-source.mjs tools/test-public-images.mjs
 ```
 
-第二条命令需要 Node.js 24，使用内置 TypeScript 类型擦除，无额外测试依赖。测试以模拟 Preferences 检查真实持久化服务的读写、中文/emoji、分块、失败恢复等行为，不替代鸿蒙设备验证。
+测试需要 Node.js 24，使用内置 TypeScript 类型擦除，无额外测试依赖。测试检查真实持久化、瀑布流数据源及图片服务的读写、中文/emoji、分块、失败恢复、分页通知、限流、取消、格式与大小限制等行为，不替代鸿蒙设备验证。
 
 安装目录不同时：
 
@@ -68,12 +77,12 @@ entry/build/default/outputs/default/entry-default-unsigned.hap
 
 ## Git 版本与交付
 
-工作目录已初始化 Git，第一版保存在 `v1.0.0` 标签及基线提交 `59cdebf`，第二版位于 `feat/native-v2` 分支并标记 `v2.0.0`。签名材料、研究缓存、编译输出和交付包不进入版本控制。
+工作目录已初始化 Git，第一版保存在 `v1.0.0` 标签及基线提交 `59cdebf`，第二版位于 `feat/native-v2` 分支，原版与本次修订分别标记 `v2.0.0`、`v2.0.1`。签名材料、研究缓存、编译输出和交付包不进入版本控制。
 
 交付目录 `dist` 包含第二版源码 ZIP、未签名 HAP，以及可选的 Git 历史 bundle。源码 ZIP 不含 `.git`；需要完整提交历史时可从 bundle 克隆：
 
 ```powershell
-git clone -b feat/native-v2 dist/qishui-harmonyos-v2-history.bundle qishui-harmonyos-v2
+git clone -b feat/native-v2 dist/qishui-harmonyos-2.0.1-history.bundle qishui-harmonyos
 ```
 
 ## 主要目录

@@ -1,11 +1,18 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { Wallpaper, AppSettings } from '../models/Wallpaper';
+import { WallpaperDataSource } from '../models/WallpaperDataSource';
 import { PreferencesStore } from '../services/PreferencesStore';
 import { DownloadStore, DownloadRecord } from '../services/DownloadStore';
 import { PreviewDownload } from '../services/PreviewDownload';
 import { SiteCatalog } from '../services/SiteCatalog';
 import { WebPortal, PortalControl } from '../components/WebPortal';
+import { PublicThumbnail } from '../components/PublicThumbnail';
+
+interface SectionTitleContent {
+  title: string;
+  subtitle: string;
+}
 
 class CatalogPayload {
   items: Wallpaper[] = [];
@@ -16,14 +23,19 @@ class CatalogPayload {
 @Component
 struct Index {
   @StorageLink('systemDark') @Watch('updateBars') private systemDark: boolean = false;
+  @StorageLink('safeTop') private safeTop: number = 0;
+  @StorageLink('safeBottom') private safeBottom: number = 0;
+  @StorageLink('safeLeft') private safeLeft: number = 0;
+  @StorageLink('safeRight') private safeRight: number = 0;
+  @StorageLink('keyboardShown') private keyboardShown: boolean = false;
   @State private settings: AppSettings = new AppSettings();
-  @State private tab: number = 0;
-  @State private items: Wallpaper[] = [];
-  @State private favorites: Wallpaper[] = [];
+  @State @Watch('updateVisibleData') private tab: number = 0;
+  @State @Watch('updateVisibleData') private items: Wallpaper[] = [];
+  @State @Watch('updateVisibleData') private favorites: Wallpaper[] = [];
   @State private downloads: DownloadRecord[] = [];
-  @State private keyword: string = '';
-  @State private filter: string = '全部';
-  @State private category: string = '手机壁纸';
+  @State @Watch('updateVisibleData') private keyword: string = '';
+  @State @Watch('updateVisibleData') private filter: string = '全部';
+  @State @Watch('updateVisibleData') private category: string = '手机壁纸';
   @State private catalogLoading: boolean = true;
   @State private catalogError: boolean = false;
   @State private hasMore: boolean = true;
@@ -36,6 +48,7 @@ struct Index {
   @State private viewportWidth: number = 390;
   @State private filePreview: string = '';
   private portalControl: PortalControl = new PortalControl();
+  private cardSource: WallpaperDataSource = new WallpaperDataSource();
   private timer: number = -1;
   private collecting: boolean = false;
   private serviceAttached: boolean = false;
@@ -85,8 +98,9 @@ struct Index {
   private updateBars(): void {
     try {
       window.getLastWindow(this.context()).then((win: window.Window) => {
-        win.setWindowSystemBarProperties({ statusBarColor: this.pageBackground(),
-          statusBarContentColor: this.foreground(), navigationBarColor: this.surface(),
+        win.setWindowBackgroundColor(this.pageBackground());
+        win.setWindowSystemBarProperties({ statusBarColor: '#00000000',
+          statusBarContentColor: this.foreground(), navigationBarColor: '#00000000',
           navigationBarContentColor: this.foreground() }).catch(() => {});
       }).catch(() => {});
     } catch (_) {}
@@ -271,22 +285,25 @@ struct Index {
       return textMatch && (this.tab === 0 ? item.category === this.category : shapeMatch);
     });
   }
+  private updateVisibleData(): void {
+    this.cardSource.update(this.visibleItems());
+  }
   private columns(): string {
     const count = this.viewportWidth >= 840 ? Math.max(3, this.settings.gridColumns) : this.settings.gridColumns;
     return '1fr '.repeat(count).trim();
   }
 
   @Builder
-  private IconButton(icon: Resource, label: string, action: () => void) {
+  private IconButton(icon: () => Resource, label: string, action: () => void) {
     Button({ type: ButtonType.Circle }) {
-      SymbolGlyph(icon).fontSize(21).fontColor([this.foreground()])
+      SymbolGlyph(icon()).fontSize(21).fontColor([this.foreground()])
     }.width(44).height(44).backgroundColor(this.surface()).accessibilityText(label).onClick(action)
   }
   @Builder
-  private SectionTitle(title: string, subtitle: string) {
+  private SectionTitle($$: SectionTitleContent) {
     Column({ space: 6 }) {
-      Text(title).fontSize(32).fontWeight(FontWeight.Bold).fontColor(this.foreground())
-      Text(subtitle).fontSize(13).fontColor(this.secondary())
+      Text($$.title).fontSize(32).fontWeight(FontWeight.Bold).fontColor(this.foreground())
+      Text($$.subtitle).fontSize(13).fontColor(this.secondary())
     }.alignItems(HorizontalAlign.Start).layoutWeight(1)
   }
   @Builder
@@ -301,12 +318,12 @@ struct Index {
   private WallpaperCard(item: Wallpaper) {
     Column({ space: 9 }) {
       Stack({ alignContent: Alignment.BottomEnd }) {
-        Image(item.thumbnail).width('100%').aspectRatio(item.width > 0 && item.height > 0 ?
-          Math.max(0.65, Math.min(1.65, item.width / item.height)) : 0.8)
-          .objectFit(ImageFit.Cover).borderRadius(18).backgroundColor(this.line())
-          .alt($r('app.media.app_icon'))
-          .accessibilityText(`${item.title}，查看壁纸详情`)
-          .onClick(() => { this.selected = item; this.detailOpen = true; })
+        PublicThumbnail({ url: item.thumbnail, fit: ImageFit.Cover, decodeWidth: 640, decodeHeight: 960,
+          placeholderColor: this.line(), labelColor: this.secondary(),
+          onOpen: () => { this.selected = item; this.detailOpen = true; } })
+          .width('100%').aspectRatio(item.width > 0 && item.height > 0 ?
+            Math.max(0.65, Math.min(1.65, item.width / item.height)) : 0.8)
+          .borderRadius(18).clip(true).accessibilityText(`${item.title}，查看壁纸详情`)
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph(this.favorite(item) ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
             .fontSize(19).fontColor([this.favorite(item) ? '#E84C66' : '#FFFFFF'])
@@ -329,9 +346,9 @@ struct Index {
   private CollectionPage() {
     Column({ space: 16 }) {
       Row({ space: 12 }) {
-        this.SectionTitle(this.tab === 1 ? '我的收藏' : '发现壁纸', this.tab === 1 ?
-          `${this.favorites.length} 张心动 · 保存在本机` : '让每次点亮，都有新心情')
-        this.IconButton($r('sys.symbol.arrow_clockwise'), '刷新壁纸', () => this.refreshCatalog())
+        this.SectionTitle({ title: this.tab === 1 ? '我的收藏' : '发现壁纸', subtitle: this.tab === 1 ?
+          `${this.favorites.length} 张心动 · 保存在本机` : '让每次点亮，都有新心情' })
+        this.IconButton(() => $r('sys.symbol.arrow_clockwise'), '刷新壁纸', () => this.refreshCatalog())
       }.width('100%').padding({ top: 18 })
       TextInput({ text: this.keyword, placeholder: this.tab === 1 ? '搜索本地收藏' : '搜索已载入的壁纸' })
         .height(48).fontSize(15).fontColor(this.foreground()).placeholderColor(this.secondary())
@@ -358,10 +375,10 @@ struct Index {
       }
       if (this.visibleItems().length > 0) {
         WaterFlow() {
-          ForEach(this.visibleItems(), (item: Wallpaper) => {
+          LazyForEach(this.cardSource, (item: Wallpaper) => {
             FlowItem() { this.WallpaperCard(item) }
           }, (item: Wallpaper) => item.id)
-        }.columnsTemplate(this.columns()).columnsGap(12).rowsGap(20).layoutWeight(1).width('100%')
+        }.cachedCount(2).columnsTemplate(this.columns()).columnsGap(12).rowsGap(20).layoutWeight(1).width('100%')
           .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
       } else if (this.catalogLoading && this.tab === 0) {
         Column({ space: 16 }) {
@@ -387,8 +404,8 @@ struct Index {
   private DownloadPage() {
     Column({ space: 20 }) {
       Row() {
-        this.SectionTitle('下载管理', `${this.downloads.length} 个文件 · 导出后随时使用`)
-        this.IconButton($r('sys.symbol.arrow_clockwise'), '刷新下载列表', () => this.reloadDownloads())
+        this.SectionTitle({ title: '下载管理', subtitle: `${this.downloads.length} 个文件 · 导出后随时使用` })
+        this.IconButton(() => $r('sys.symbol.arrow_clockwise'), '刷新下载列表', () => this.reloadDownloads())
       }.padding({ top: 18 }).width('100%')
       if (this.downloads.length === 0) {
         this.EmptyState($r('sys.symbol.arrow_down_circle'), '让喜欢的壁纸触手可及',
@@ -436,7 +453,7 @@ struct Index {
   private SettingsPage() {
     Scroll() {
       Column({ space: 10 }) {
-        Row() { this.SectionTitle('我的空间', '把汽水，调成你喜欢的样子') }.padding({ top: 18, bottom: 16 })
+        Row() { this.SectionTitle({ title: '我的空间', subtitle: '把汽水，调成你喜欢的样子' }) }.padding({ top: 18, bottom: 16 })
         Row({ space: 16 }) {
           Image($r('app.media.app_icon')).width(64).height(64).borderRadius(18)
           Column({ space: 6 }) {
@@ -517,13 +534,14 @@ struct Index {
   private DetailPage() {
     Column({ space: 16 }) {
       Row({ space: 12 }) {
-        this.IconButton($r('sys.symbol.arrow_left'), '返回壁纸列表', () => { this.detailOpen = false; })
+        this.IconButton(() => $r('sys.symbol.arrow_left'), '返回壁纸列表', () => { this.detailOpen = false; })
         Text('壁纸详情').fontSize(18).fontWeight(FontWeight.Medium).fontColor(this.foreground()).layoutWeight(1)
-        this.IconButton(this.favorite(this.selected) ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'),
+        this.IconButton(() => this.favorite(this.selected) ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'),
           '切换收藏', () => this.toggleFavorite(this.selected))
       }.padding({ top: 10 }).width('100%')
-      Image(this.selected.thumbnail).objectFit(ImageFit.Contain).width('100%').layoutWeight(1)
-        .borderRadius(24).backgroundColor(this.surface())
+      PublicThumbnail({ url: this.selected.thumbnail, fit: ImageFit.Contain, decodeWidth: 1024, decodeHeight: 1024,
+        placeholderColor: this.surface(), labelColor: this.secondary() }).width('100%').layoutWeight(1)
+        .borderRadius(24).clip(true)
       Column({ space: 8 }) {
         Text(this.selected.title || '未命名壁纸').fontSize(24).fontWeight(FontWeight.Bold)
           .fontColor(this.foreground()).maxLines(2)
@@ -540,18 +558,17 @@ struct Index {
       }
       Text('预览保存在应用下载中；原图通过网站验证账号与下载权限。').fontSize(11)
         .fontColor(this.secondary()).width('100%').padding({ bottom: 16 })
-    }.padding({ left: 20, right: 20 }).width('100%').height('100%').backgroundColor(this.pageBackground())
+    }.padding({ left: 20 + this.safeLeft, right: 20 + this.safeRight, top: this.safeTop, bottom: this.safeBottom })
+      .width('100%').height('100%').backgroundColor(this.pageBackground())
   }
   @Builder
   private NavigationItem(index: number, label: string, icon: Resource) {
-    Column({ space: 4 }) {
-      Stack() {
-        SymbolGlyph(icon).fontSize(22).fontColor([this.tab === index ? this.accentInk() : this.secondary()])
-      }.width(58).height(32).borderRadius(18)
-        .backgroundColor(this.tab === index ? this.settings.accentColor : Color.Transparent)
+    Column({ space: 5 }) {
+      SymbolGlyph(icon).fontSize(22).fontColor([this.tab === index ? this.accentInk() : this.secondary()])
       Text(label).fontSize(11).fontWeight(this.tab === index ? FontWeight.Bold : FontWeight.Normal)
-        .fontColor(this.tab === index ? this.foreground() : this.secondary())
-    }.layoutWeight(1).height(62).justifyContent(FlexAlign.Center).accessibilityText(label)
+        .fontColor(this.tab === index ? this.accentInk() : this.secondary())
+    }.layoutWeight(1).height(58).justifyContent(FlexAlign.Center).borderRadius(29)
+      .backgroundColor(this.tab === index ? this.settings.accentColor : Color.Transparent).accessibilityText(label)
       .onClick(() => { this.tab = index; this.keyword = ''; this.filter = '全部'; if (index === 2) { this.reloadDownloads(); } })
   }
 
@@ -563,33 +580,43 @@ struct Index {
         onDownloaded: () => { this.reloadDownloads(); },
         onPageLoaded: () => this.onServiceLoaded(),
         onServiceError: () => { if (!this.portalOpen) { this.catalogLoading = false; this.catalogError = true; } } })
+        .padding({ top: this.safeTop, bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight })
         .opacity(this.portalOpen ? 1 : 0)
         .hitTestBehavior(this.portalOpen ? HitTestMode.Default : HitTestMode.None)
         .accessibilityLevel(this.portalOpen ? 'auto' : 'no-hide-descendants')
-      Column() {
+      Stack({ alignContent: Alignment.Bottom }) {
         Column() {
           if (this.tab === 0 || this.tab === 1) { this.CollectionPage() }
           else if (this.tab === 2) { this.DownloadPage() }
           else { this.SettingsPage() }
-        }.layoutWeight(1).width('100%')
-        Row() {
-          this.NavigationItem(0, '发现', $r('sys.symbol.square_grid_2x2'))
-          this.NavigationItem(1, '收藏', $r('sys.symbol.heart'))
-          this.NavigationItem(2, '下载', $r('sys.symbol.arrow_down_circle'))
-          this.NavigationItem(3, '我的', $r('sys.symbol.person'))
-        }.padding({ top: 6, bottom: 4, left: 12, right: 12 }).width('100%').backgroundColor(this.surface())
-          .border({ width: { top: 0.5 }, color: this.line() })
-      }.width('100%').height('100%').backgroundColor(this.pageBackground())
+        }.width('100%').height('100%').padding({ bottom: this.keyboardShown ? 12 : this.safeBottom + 94 })
+        if (!this.keyboardShown) {
+          Row({ space: 4 }) {
+            this.NavigationItem(0, '发现', $r('sys.symbol.square_grid_2x2'))
+            this.NavigationItem(1, '收藏', $r('sys.symbol.heart'))
+            this.NavigationItem(2, '下载', $r('sys.symbol.arrow_down_circle'))
+            this.NavigationItem(3, '我的', $r('sys.symbol.person'))
+          }.padding(6).width('92%').constraintSize({ maxWidth: 480 }).borderRadius(36)
+            .backgroundColor(this.dark() ? '#E61C2026' : '#E6FFFFFF')
+            .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.dark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
+            .border({ width: 0.5, color: this.dark() ? '#22FFFFFF' : '#A6FFFFFF' })
+            .shadow({ radius: 24, color: this.dark() ? '#66000000' : '#180C2438', offsetY: 8 })
+            .margin({ bottom: this.safeBottom + 12 })
+        }
+      }.width('100%').height('100%').padding({ top: this.safeTop, left: this.safeLeft, right: this.safeRight })
+        .backgroundColor(this.pageBackground())
         .visibility(this.portalOpen ? Visibility.Hidden : Visibility.Visible)
       if (this.detailOpen && !this.portalOpen) { this.DetailPage() }
       if (this.filePreview.length > 0 && !this.portalOpen) {
         Column({ space: 12 }) {
           Row() {
-            this.IconButton($r('sys.symbol.arrow_left'), '关闭预览', () => { this.filePreview = ''; })
+            this.IconButton(() => $r('sys.symbol.arrow_left'), '关闭预览', () => { this.filePreview = ''; })
             Text('已下载的壁纸').fontSize(18).fontColor(this.foreground()).margin({ left: 12 })
           }.width('100%').padding(12)
           Image(`file://${this.filePreview}`).objectFit(ImageFit.Contain).width('100%').layoutWeight(1)
-        }.width('100%').height('100%').backgroundColor(this.pageBackground())
+        }.width('100%').height('100%')
+          .padding({ top: this.safeTop, bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight })
+          .backgroundColor(this.pageBackground())
       }
     }.width('100%').height('100%').backgroundColor(this.pageBackground())
       .onAreaChange((_oldArea: Area, area: Area) => { this.viewportWidth = Number(area.width); })
