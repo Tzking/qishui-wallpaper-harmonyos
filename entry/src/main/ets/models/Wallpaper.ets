@@ -13,5 +13,6 @@ export class AppSettings {
   accentColor: string = '#087F8C';
   themeMode: string = 'system';
   gridColumns: number = 2;
+  adaptiveGrid: boolean = true;
   compactMode: boolean = false;
 }

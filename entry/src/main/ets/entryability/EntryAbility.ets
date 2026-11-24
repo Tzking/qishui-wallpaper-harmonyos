@@ -1,5 +1,6 @@
 import { UIAbility, Configuration, ConfigurationConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | undefined = undefined;
@@ -40,7 +41,19 @@ export default class EntryAbility extends UIAbility {
       this.mainWindow.on('avoidAreaChange', this.avoidAreaListener);
       this.mainWindow.setWindowLayoutFullScreen(true).catch(() => {});
     } catch (_) {}
-    windowStage.loadContent('pages/Index').then(() => this.updateSafeArea()).catch(() => {});
+    // Load the UIDesignKit page only on systems that expose its actual component capability.
+    const immersiveNavigation = deviceInfo.sdkApiVersion >= 23 &&
+      canIUse('SystemCapability.UIDesign.HDSComponent.Core');
+    const page = immersiveNavigation ? 'pages/ImmersiveIndex' : 'pages/Index';
+    windowStage.loadContent(page).then(() => this.updateSafeArea()).catch(() => {
+      if (immersiveNavigation) {
+        windowStage.loadContent('pages/Index').then(() => this.updateSafeArea()).catch(() => {});
+      }
+    });
+  }
+
+  onForeground(): void {
+    AppStorage.setOrCreate('foregroundTick', Date.now());
   }
 
   onWindowStageDestroy(): void {

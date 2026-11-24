@@ -1,0 +1,84 @@
+import { HdsTabs, hdsMaterial } from '@kit.UIDesignKit';
+import { NavigationShellOptions } from '../models/NavigationShellOptions';
+
+@Component
+struct ImmersiveNavigationView {
+  @Prop options: NavigationShellOptions = new NavigationShellOptions();
+  @State private immersiveMaterial: boolean = false;
+  @BuilderParam pageContent: () => void = this.EmptyContent;
+
+  @Builder
+  private EmptyContent() {}
+
+  aboutToAppear(): void {
+    try {
+      this.immersiveMaterial = hdsMaterial.getSystemMaterialTypes()
+        .includes(hdsMaterial.MaterialType.IMMERSIVE);
+    } catch (_) {
+      this.immersiveMaterial = false;
+    }
+  }
+
+  @Builder
+  private NavigationItem(index: number, label: string, icon: Resource) {
+    Column({ space: 2 }) {
+      SymbolGlyph(icon).fontSize(20)
+        .fontColor([this.options.index === index ? this.options.accentInk : this.options.secondary])
+      Text(label).fontSize(10)
+        .fontWeight(this.options.index === index ? FontWeight.Bold : FontWeight.Normal)
+        .fontColor(this.options.index === index ? this.options.accentInk : this.options.secondary)
+    }.width('100%').height(this.options.keyboardShown ? 0 : 46)
+      .justifyContent(FlexAlign.Center).borderRadius(23)
+      .backgroundColor(this.options.index === index ? this.options.accentColor : Color.Transparent)
+      .accessibilityText(label)
+      .visibility(this.options.keyboardShown ? Visibility.Hidden : Visibility.Visible)
+  }
+
+  build() {
+    HdsTabs({ index: this.options.index, barPosition: BarPosition.End }) {
+      TabContent() {
+        if (this.options.index === 0) { this.pageContent() }
+      }.tabBar(this.NavigationItem(0, '发现', $r('sys.symbol.square_grid_2x2')))
+      TabContent() {
+        if (this.options.index === 1) { this.pageContent() }
+      }.tabBar(this.NavigationItem(1, '收藏', $r('sys.symbol.heart')))
+      TabContent() {
+        if (this.options.index === 2) { this.pageContent() }
+      }.tabBar(this.NavigationItem(2, '下载', $r('sys.symbol.arrow_down_circle')))
+      TabContent() {
+        if (this.options.index === 3) { this.pageContent() }
+      }.tabBar(this.NavigationItem(3, '我的', $r('sys.symbol.person')))
+    }.width('100%').height('100%')
+      .vertical(false).barMode(BarMode.Fixed).scrollable(false)
+      .animationDuration(0).barOverlap(true)
+      // Keep the Tabs and focused page alive while collapsing only its tab bar.
+      .barHeight(this.options.keyboardShown ? 0 : 54)
+      .barBackgroundColor(this.immersiveMaterial ? Color.Transparent :
+        (this.options.dark ? '#D91C2026' : '#D9FFFFFF'))
+      .barBackgroundBlurStyle(this.immersiveMaterial ? BlurStyle.NONE : BlurStyle.COMPONENT_THIN,
+        { colorMode: this.options.dark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
+      .barFloatingStyle({
+        barWidth: {
+          smallWidth: Math.min(480, this.options.width * 0.92),
+          mediumWidth: Math.min(480, this.options.width * 0.92),
+          largeWidth: Math.min(480, this.options.width * 0.92)
+        },
+        barSideMargin: this.options.keyboardShown ? 0 : 16,
+        barBottomMargin: this.options.keyboardShown ? 0 : this.options.safeBottom + 5,
+        barOpacity: this.options.keyboardShown ? 0 : 1,
+        lightColor: this.options.dark ? '#66FFFFFF' : '#CCFFFFFF',
+        systemMaterialEffect: {
+          materialType: this.immersiveMaterial ? hdsMaterial.MaterialType.IMMERSIVE : hdsMaterial.MaterialType.NONE,
+          materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
+        }
+      })
+      .onChange((index: number) => {
+        if (index !== this.options.index) { this.options.onChange(index); }
+      })
+  }
+}
+
+@Builder
+export function ImmersiveNavigation(options: NavigationShellOptions, content: () => void) {
+  ImmersiveNavigationView({ options: options, pageContent: content })
+}

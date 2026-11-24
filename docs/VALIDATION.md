@@ -1,8 +1,51 @@
 # 第二版验证记录
 
-日期：2026-11-24（Asia/Hong_Kong）。当前待交付版本：2.0.2 / versionCode 2000002；包名：`com.qishui.wallpaper`。设备当前安装的是用户自行签装的 2.0.1 / 2000001。本文保留 2.0.0、2.0.1 历史验证，并单独记录 2.0.2 的证据与待验收项。
+记录起始日期：2026-11-24（Asia/Hong_Kong）。当前版本：2.1.0 / versionCode 2001000；包名：`com.qishui.wallpaper`。下文保留 2.0.0–2.0.2 的历史证据，不能据此认定 2.1.0 已完成真机验收。
 
-## 构建
+## 2.1.0 集成状态与验收边界
+
+最终集成构建于 2026-11-25 完成：`node tools/build.mjs` 返回退出码 0，`BUILD SUCCESSFUL in 5 s 243 ms`，ArkTS、HAP 打包及 PackingCheck 通过。执行 `node --test tools/test-services.mjs tools/test-wallpaper-data-source.mjs tools/test-public-images.mjs tools/test-account.mjs`，**40/40 通过、0 失败**：11 项持久化、6 项数据源、11 项图片服务、12 项账号桥接。包括旧设置的自适应迁移和手动模式重启恢复、账号正面/访客/未知证据、同源链接、活动弹窗、水合重试、陈旧响应、弹窗替换竞态和等待上限。构建仍有最低 API12 与隔离高版本 HDS 调用的兼容性提示、SDK 异常/弃用提示，以及未配置签名的预期警告。
+
+本版未完成真机验收；旧版截图、旧版 UITest、模拟 SDK 测试和编译成功分别只能支持各自结论，不能替代新版本设备验证。
+
+本次代码改动包括：
+
+- 移除发现页重复大标题。`adaptiveGrid` 默认 true，根据可用宽度与内容类型选择网格列数；保留手动 1–3 列，窄屏限制过密布局。设置恢复、横竖屏与类型切换需要设备复核。
+- WaterFlow 使用 footer 提供滚动末端安全空间，正文可从浮栏下方穿过，末项能够继续滚到浮栏上方；页面根正文不再统一扣除底栏高度。键盘时不替换整个 HdsTabs，缩小底栏高度并设透明/隐藏页签；焦点、点击范围和末项遮挡待实机检查。
+- 共享 [Home](../entry/src/main/ets/components/Home.ets) 管理单一 WebPortal、原生页面和覆盖层。[普通 Entry](../entry/src/main/ets/pages/Index.ets) 与 [高版本 Entry](../entry/src/main/ets/pages/ImmersiveIndex.ets) 均以真实容器为根并代理 `onBackPress`。
+- [EntryAbility](../entry/src/main/ets/entryability/EntryAbility.ets) 使用 `deviceInfo.sdkApiVersion >= 23` 和 `canIUse('SystemCapability.UIDesign.HDSComponent.Core')` 决定 `loadContent` 页面。API12 路径及共享页面不静态导入闭源 UIDesignKit；高页面加载失败回退 Index。高页面内调用 `hdsMaterial.getSystemMaterialTypes()`，包含 `MaterialType.IMMERSIVE` 才使用该材质，材质等级为 `MaterialLevel.ADAPTIVE`；检测失败或不支持时回退常规模糊。`ADAPTIVE` 在这里是等级，不是把能力数组中的其他枚举冒充 IMMERSIVE 支持。
+- 保留 HTTP 567 的诚实 UA 策略，本版公开缩略图 UA 为 `QishuiWallpaper/2.1.0 (HarmonyOS; public-thumbnail)`。2.0.2 的四图对照是历史证据，本版尚未重新完成相同设备网络验收。
+- 账号设计为同一官方 ArkWeb 会话的登录、注册、密码重置与原生状态桥接。真实账户验收尚未完成，不声称登录成功、退出生效、跨重启会话保持，不推断未观察的会员信息或云端历史。
+
+交付为 unsigned HAP，由用户使用原有签名覆盖安装。验收期间不卸载、不清数据；不同签名不能视为可直接覆盖升级。当前文档不宣称新版已经安装到设备。
+
+### SDK 与官方参考
+
+本机 SDK 为 HarmonyOS 26.0.1 Beta1 / 26.0.1.120。以下声明以本机已安装 SDK 为依据：
+
+| 证据 | 声明与结论 |
+| --- | --- |
+| [HDS 基础声明](<D:/Softwares/DevEco Studio/sdk/default/hms/ets/api/@hms.hds.hdsBaseComponent.d.ets#L5038-L5046>) | HdsTabs 自 `6.0.0(20)` 提供，子项为 TabContent。 |
+| [悬浮样式](<D:/Softwares/DevEco Studio/sdk/default/hms/ets/api/@hms.hds.hdsBaseComponent.d.ets#L5374-L5453>)、[调用方法](<D:/Softwares/DevEco Studio/sdk/default/hms/ets/api/@hms.hds.hdsBaseComponent.d.ets#L5680-L5688>) | `HdsTabsFloatingStyle`、`lightColor`、`systemMaterialEffect` 和 `barFloatingStyle` 自 `6.1.0(23)` 提供。 |
+| [内容重叠](<D:/Softwares/DevEco Studio/sdk/default/hms/ets/api/@hms.hds.hdsBaseComponent.d.ets#L5595-L5604>) | `barOverlap(true)` 允许内容与底栏重叠；本版还显式设置 End、横向和 Fixed。 |
+| [材质能力](<D:/Softwares/DevEco Studio/sdk/default/hms/ets/api/@hms.hds.hdsMaterial.d.ets#L29-L114>) | `IMMERSIVE = 101`、`MaterialLevel.ADAPTIVE = 10`，`getSystemMaterialTypes(): Array<MaterialType>`；相关声明无 `@systemapi` 或额外权限要求。 |
+| [Kit 映射](<D:/Softwares/DevEco Studio/sdk/default/hms/ets/build-tools/ets-loader/kit_configs/@kit.UIDesignKit.json#L655-L657>) | 正常导入 `@kit.UIDesignKit`，SDK 映射到华为声明；无需改 SDK 源文件或使用反射兜底。 |
+| [运行时 API 版本](<D:/Softwares/DevEco Studio/sdk/default/openharmony/ets/api/@ohos.deviceInfo.d.ts#L359-L401>)、[版本映射](<D:/Softwares/DevEco Studio/sdk/default/hms/ets/build-tools/ts-checker-hooks/sdkApiVersionMap.json#L10-L16>) | `sdkApiVersion` 直接比较主版本整数 23 或 26；API26 起另有 minor/patch 字段，不使用自造编码。 |
+| [公开 OH 材质声明](<D:/Softwares/DevEco Studio/sdk/default/openharmony/ets/api/@ohos.arkui.uiMaterial.d.ts#L19-L32>) | API26 的 `uiMaterial.ImmersiveMaterial` / 通用 `systemMaterial` 与本次 HDS 路径不同，本次没有调用。 |
+
+公开 [OpenHarmony Tabs 文档](https://raw.githubusercontent.com/openharmony/docs/master/zh-cn/application-dev/reference/apis-arkui/arkui-ts/ts-container-tabs.md) 可辅助理解 TabContent、内容重叠及底栏布局，不能代替华为 HDS 的设备效果验收。[官方 OpenHarmony lazy import 文档](https://raw.githubusercontent.com/openharmony/docs/master/zh-cn/application-dev/arkts-utils/arkts-lazy-import.md) 说明 API12 起支持延迟加载，且 API12 工程存在 `compatibleSdkVersionStage` 配置条件；本项目本次没有采用 lazy import，而是通过 EntryAbility 的 `loadContent` 分流隔离高版本页面，因此不引入该配置改造。
+
+### 2.1.0 签名后重点验收
+
+- 同签名覆盖升级，确认本地收藏、设置、缓存及网站会话未因操作被清除。
+- API12 或不支持 HDS syscap 的设备走普通页面；API23+ 支持设备走真实 HdsTabs，材质不支持时可用模糊回退；核对实际胶囊光感和手势区。
+- 发现页没有重复大标题；窄屏/宽屏/横竖屏的手机壁纸、电脑壁纸、头像自适应列数，以及手动 1–3 列、设置恢复。
+- 正文穿过浮栏、WaterFlow 末项完整露出、底栏点击区域与键盘焦点保持；切换四页、详情和 WebPortal 后的系统返回代理。
+- 重新验证公开缩略图加载与 HTTP 567 失败提示，不用旧图宣称本版通过。
+- 使用用户授权的真实账户测试登录、注册、密码重置、验证码与登录窗口、返回原生页的状态桥接；退出、跨重启保持只有实际执行后才能记录结论。
+
+
+## 历史构建记录（截至 2.0.2）
 
 执行 `node tools/build.mjs`，集成后的原生页面、频道、设置、持久化和网站服务组件通过 ArkTS 编译、资源编译、HAP 打包与 PackingCheck，Hvigor 返回 `BUILD SUCCESSFUL`。
 
@@ -96,13 +139,13 @@ UITest 记录屏幕为 1280×2832，根 Stack 原 bounds 为 `[0,136][1280,2734]
 
 公开 OpenHarmony 5.0 release tag 的 [HTTP 常量实现](https://raw.githubusercontent.com/openharmony/communication_netstack/OpenHarmony-5.0.0-Release/frameworks/js/napi/http/constant/src/constant.cpp) 定义默认 UA，[HTTP 执行实现](https://raw.githubusercontent.com/openharmony/communication_netstack/OpenHarmony-5.0.0-Release/frameworks/js/napi/http/http_exec/src/http_exec.cpp) 展示其使用路径。这是公开 OpenHarmony 源码参考，不证明该闭源手机系统采用相同 build，也不能单独证明设备实际发出的 UA；上表是指定 UA 的独立匿名复测。
 
-## 无线设备观察与验收边界
+## 历史无线设备观察与验收边界（2.0.2 调试）
 
 历史观察曾确认设备上的 2.0.0 / 2000000 及旧版深色界面白色手势区；本轮确认用户已升级至 2.0.1 / 2000001，并在解锁后取得上述图片与布局证据。
 
 本轮没有签名、安装、卸载或清除设备数据。临时 `aa attach` 已 detach，3 条 fport 已移除；没有读取 Cookie 或账户存储。交付的 2.0.2 HAP 未签名，尚未安装到真机，需用户以原有签名身份覆盖安装。新导航、沉浸效果和图片显示仍待该版本设备验收，不能从构建成功、Node 回归或匿名网络复测推断已经真机通过。
 
-## 签名后的设备验收清单
+## 通用签名后设备验收清单
 
 - 手机与平板：安全区、系统栏、底部导航、瀑布流、旋转、长标题、大字体、触摸与系统返回。
 - 发现：冷启动加载、三种频道切换、分页、已载入搜索、断网缓存/重试、后台恢复。

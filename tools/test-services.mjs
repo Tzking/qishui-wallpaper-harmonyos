@@ -118,6 +118,21 @@ test('empty storage and storage read errors return usable defaults', async () =>
   assert.deepEqual(plain(await f.PreferencesStore.loadSettings(f.context)), plain(new f.AppSettings()));
 });
 
+test('legacy grid settings migrate to automatic and explicit manual mode survives restart', async () => {
+  const f = fixture();
+  injectText(f.mock, 'qishui_v2_settings', JSON.stringify({ gridColumns: 3 }));
+  const migrated = await f.PreferencesStore.loadSettings(f.context);
+  assert.equal(migrated.adaptiveGrid, true);
+  assert.equal(migrated.gridColumns, 3);
+  migrated.adaptiveGrid = false;
+  await f.PreferencesStore.saveSettings(f.context, migrated);
+  const restored = await f.restart().loadSettings(f.context);
+  assert.equal(restored.adaptiveGrid, false);
+  assert.equal(restored.gridColumns, 3);
+  injectText(f.mock, 'qishui_v2_settings', JSON.stringify({ adaptiveGrid: 'false' }));
+  assert.equal((await f.restart().loadSettings(f.context)).adaptiveGrid, true);
+});
+
 test('malformed JSON, wrong root type and missing chunks fall back safely', async () => {
   const f = fixture();
   for (const text of ['{broken', 'null', '[]', '42']) {

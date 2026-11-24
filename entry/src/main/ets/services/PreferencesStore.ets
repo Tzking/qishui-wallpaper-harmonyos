@@ -68,6 +68,9 @@ export class PreferencesStore {
       source.gridColumns >= 1 && source.gridColumns <= 4) {
       settings.gridColumns = source.gridColumns;
     }
+    if (typeof source.adaptiveGrid === 'boolean') {
+      settings.adaptiveGrid = source.adaptiveGrid;
+    }
     if (typeof source.compactMode === 'boolean') {
       settings.compactMode = source.compactMode;
     }

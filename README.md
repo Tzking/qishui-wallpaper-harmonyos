@@ -1,8 +1,19 @@
-# 汽水壁纸 · HarmonyOS 2.0.2
+# 汽水壁纸 · HarmonyOS 2.1.0
 
 基于 https://qishuibizhi.com/ 的 HarmonyOS Stage 应用，使用 ArkTS / ArkUI / ArkWeb。第二版将发现、瀑布流卡片、详情、本地收藏、下载管理和个性化设置放在 HAP 内由 ArkUI 实现；网站服务负责内容来源、账号与原图授权。
 
-## 2.0.2 修订
+## 2.1.0 修订
+
+- 移除发现页重复的大标题，保留搜索与频道入口。网格默认启用 `adaptiveGrid = true`，根据可用宽度和手机壁纸、电脑壁纸、头像的内容类型计算列数；仍提供手动 1–3 列，窄屏会限制列数以维持可读性。
+- 正文延伸到浮动导航下方，WaterFlow 的 footer 提供末尾滚动空间，末项可完整滚到胶囊上方；取消整个正文容器的固定底部预留。最终遮挡、触摸和键盘行为仍待新版本真机验收。
+- 共享 [Home](entry/src/main/ets/components/Home.ets) 实现原生页面、单一 ArkWeb 会话与详情覆盖层；两个 Entry 页面保留 `onBackPress` 代理，统一处理网站服务、详情和导航返回。
+- [EntryAbility](entry/src/main/ets/entryability/EntryAbility.ets) 用真实运行时 `deviceInfo.sdkApiVersion >= 23` 及 `canIUse('SystemCapability.UIDesign.HDSComponent.Core')` 选择加载高版本页面。高版本页面独立导入华为闭源 `@kit.UIDesignKit`，使用真实 `HdsTabs.barFloatingStyle`、`lightColor` 和 `systemMaterialEffect`。`getSystemMaterialTypes()` 包含 `MaterialType.IMMERSIVE` 时启用该材质，并使用 `MaterialLevel.ADAPTIVE`；材质不可用或检测失败时使用常规模糊，页面加载失败回退普通 Index。最低兼容 API12 的入口和共享页面不静态导入该闭源模块。
+- 本次使用 `WindowStage.loadContent` 隔离高版本页面，没有使用 `lazy import`。公开 OpenHarmony API26 的 `uiMaterial.ImmersiveMaterial` / `systemMaterial` 是另一套接口，本次没有调用。SDK 声明、版本与加载边界见 [验证记录](docs/VALIDATION.md)。
+- 保留 2.0.2 的 HTTP 567 修复策略：公开缩略图使用诚实应用标识，本次 UA 升为 `QishuiWallpaper/2.1.0 (HarmonyOS; public-thumbnail)`；不附带 Cookie、Referer 或 Authorization。
+- “我的”增加原生账号面板：官网登录、注册、重置密码、刷新状态，以及跟随官网可见个人主页链接管理账号。同一 ArkWeb 会话负责认证，按页面明确的访客/用户标记识别状态；页面完成、子窗口、返回前台时刷新，使用 `saveCookieAsync()` 请求保存会话，不读取凭据。真实账号登录、退出及跨重启保持仍需签名安装后验收。
+- 最终 ArkTS 构建与 PackingCheck 通过，40/40 回归通过：11 项持久化（含旧网格设置迁移）、6 项数据源、11 项图片服务、12 项账号桥接（含弹窗竞态和等待上限）。2.1.0 尚未做新版真机验收。
+
+## 2.0.2 修订（历史）
 
 - 修正根 Stack 的安全区处理：通过 `expandSafeArea` 扩展至 SYSTEM / CUTOUT 全边，保留手动安全区 padding，解决 ArkUI 自动避让与手动 padding 叠加导致内容和导航偏高的问题。
 - 悬浮导航高度由 70 调为 54vp，底部间距由 `safeBottom + 12` 调为 `safeBottom + 5`，内容底部预留由 94 调为 68vp；采用 `COMPONENT_THIN` 模糊、85% 不透明度主题背景、细亮边和柔和阴影。这些为 API 12 可用效果，没有使用或宣称 HarmonyOS 6 专属原生光感 API。
@@ -26,11 +37,11 @@
 | 详情 | 原生图片预览、站点标注尺寸、收藏、保存预览、获取原图入口 |
 | 本地收藏 | 原生 Preferences 持久化，无需登录；搜索与横竖屏筛选 |
 | 下载管理 | 原生沙箱文件列表、图片预览、系统文件选择器导出 |
-| 个性化 | 六种预设强调色、自定义 `#RRGGBB`、跟随系统/浅色/深色、1–3 列、紧凑模式 |
+| 个性化 | 六种预设强调色、自定义 `#RRGGBB`、跟随系统/浅色/深色、默认宽度/类型自适应网格、手动 1–3 列、紧凑模式 |
 | 鸿蒙交互 | 系统字体与 SymbolGlyph、底部导航、原生按钮和输入框、安全区、系统栏颜色、平板列数适配 |
-| 网站服务 | 同一 ArkWeb 会话内完成账号、云收藏、工具及网站原图授权 |
+| 网站服务 | 同一官方 ArkWeb 会话的账号流程、工具与网站原图授权入口；账号状态桥接须真实账户验收 |
 
-强调色用于选中态、按钮、进度和光标；有色按钮根据颜色亮度选择黑色或白色文字。主题、强调色、列数、紧凑模式和本地收藏在重启后恢复。默认主题为跟随系统；平板宽度下至少显示三列。
+强调色用于选中态、按钮、进度和光标；有色按钮根据颜色亮度选择黑色或白色文字。主题、强调色、自适应网格开关、手动列数、紧凑模式和本地收藏通过 Preferences 持久化。默认主题为跟随系统，默认网格按可用宽度与内容类型计算，手动列数在关闭自适应后使用；新版的跨重启恢复仍需设备验收。
 
 “保存预览”下载公开缩略图，并转换为 JPEG，文件名带“预览”。它与网站提供的授权原图分开。原图下载仍遵循网站账号、会员、额度和授权规则。
 
@@ -54,7 +65,7 @@
 
 最低兼容与目标配置为 **HarmonyOS 5.0.0 / API 12**。本次编译环境是 **HarmonyOS 26.0.1 Beta1 / Hvigor 6.26.20**。旧版 SDK、不同设备上的运行兼容性尚未全面实测。
 
-**本次交付的 2.0.2 HAP 未签名，用户需使用原有签名身份覆盖安装。** 用户已自行签装 2.0.1，HDC 确认其 versionCode 为 2000001。解锁后的截图 `screenshots/qishui-201-images.jpeg` 显示部分图片正常、部分报 HTTP 567；UITest 观察到 1280×2832 屏幕的根 Stack bounds 为 `[0,136][1280,2734]`，用于定位安全区重复避让。2.0.2 尚未真机安装，不能把构建和 Node 回归结果视为新导航、沉浸效果或图片显示的设备验收通过。本轮调试未安装、卸载或清除数据；临时 `aa attach` 已 detach，3 条 fport 已移除。只从 debug sandbox 复制公开目录缓存，没有读取 Cookie 或账户存储。工程不包含开发者证书、私钥或设备签名信息。
+**2.1.0 HAP 为未签名产物，需用户使用原有签名身份覆盖安装；不要卸载或清除应用数据。** 历史 HDC 记录确认用户曾自行签装 2.0.1 / 2000001；其截图与 UITest 仅用于定位旧版 HTTP 567 和安全区问题，不是新版验收结果。2.1.0 尚未完成真机验收，构建、Node 回归和旧截图不能证明新材质、网格、键盘、图片或账号流程已经在设备通过。工程不包含开发者证书、私钥或设备签名信息。
 
 ## 构建与测试（Windows）
 
@@ -62,7 +73,7 @@
 
 ```powershell
 node tools/build.mjs
-node --test tools/test-services.mjs tools/test-wallpaper-data-source.mjs tools/test-public-images.mjs
+node --test tools/test-services.mjs tools/test-wallpaper-data-source.mjs tools/test-public-images.mjs tools/test-account.mjs
 ```
 
 测试需要 Node.js 24，使用内置 TypeScript 类型擦除，无额外测试依赖。测试检查真实持久化、瀑布流数据源及图片服务的读写、中文/emoji、分块、失败恢复、分页通知、限流、取消、格式与大小限制等行为，不替代鸿蒙设备验证。
@@ -84,20 +95,28 @@ entry/build/default/outputs/default/entry-default-unsigned.hap
 
 ## Git 版本与交付
 
-工作目录已初始化 Git，第一版保存在 `v1.0.0` 标签及基线提交 `59cdebf`，第二版位于 `feat/native-v2` 分支，版本依次标记为 `v2.0.0`、`v2.0.1`、`v2.0.2`。签名材料、研究缓存、编译输出和交付包不进入版本控制。
+工作目录已初始化 Git，第一版保存在 `v1.0.0` 标签及基线提交 `59cdebf`，第二版位于 `feat/native-v2` 分支，版本依次标记为 `v2.0.0`、`v2.0.1`、`v2.0.2`、`v2.1.0`。签名材料、研究缓存、编译输出和交付包不进入版本控制。
 
-2.0.2 交付目录 `dist` 包含源码 ZIP `qishui-harmonyos-2.0.2-source.zip`、未签名 HAP，以及 Git 历史 bundle `qishui-harmonyos-2.0.2-history.bundle`。源码 ZIP 不含 `.git`，需要完整提交历史时可从 bundle 克隆：
+2.1.0 交付位于 `dist`：
+
+- `qishui-harmonyos-2.1.0-unsigned.hap`：未签名安装包。
+- `qishui-harmonyos-2.1.0-source.zip`：从 `v2.1.0` 导出的源码，不含 `.git` 或本机签名配置。
+- `qishui-harmonyos-2.1.0-history.bundle`：包括历史提交与发布标签的 Git bundle。
+- `SHA256SUMS-2.1.0.txt`：以上三个文件的 SHA-256 校验值。
+
+需要历史提交时可克隆：
 
 ```powershell
-git clone -b feat/native-v2 dist/qishui-harmonyos-2.0.2-history.bundle qishui-harmonyos
+git clone -b feat/native-v2 dist/qishui-harmonyos-2.1.0-history.bundle qishui-harmonyos
 ```
 
 ## 主要目录
 
 ```text
 AppScope/                              包名、版本与应用图标
-entry/src/main/ets/pages/Index.ets      原生发现、收藏、下载、设置与详情
-entry/src/main/ets/components/          网站服务与同一会话控制
+entry/src/main/ets/pages/               普通/高版本 Entry wrapper 与返回代理
+entry/src/main/ets/components/Home.ets  共享原生页面、详情覆盖与同一网站会话
+entry/src/main/ets/components/          HDS 悬浮导航、网站服务与同一会话控制
 entry/src/main/ets/models/              壁纸与设置模型
 entry/src/main/ets/services/            公开目录、持久化、预览下载、文件导出
 entry/src/main/ets/entryability/        Stage 入口与系统主题响应

@@ -1,12 +1,40 @@
-# V2 数据与服务设计
+# 2.1.0 数据与服务设计
 
 ## 运行结构
 
-`Index.ets` 的原生页面负责发现频道、WaterFlow 卡片、搜索、详情、本地收藏、下载和设置。一个 `WebPortal` 始终挂载：原生界面显示时，它在后方保持网站会话；用户进入账号、工具或授权原图流程时，显示同一会话。没有第二个隐藏登录会话，也没有把网页卡片截图当成原生界面。
+共享 [Home](../entry/src/main/ets/components/Home.ets) 负责发现频道、WaterFlow 卡片、搜索、详情、本地收藏、下载和设置。普通 [Index](../entry/src/main/ets/pages/Index.ets) 与高版本 [ImmersiveIndex](../entry/src/main/ets/pages/ImmersiveIndex.ets) 为两个 Entry wrapper，以真实容器作为根并保留 `onBackPress` 代理。导航通过 `@BuilderParam navigationShell(options, content)` 注入；内容通过独立 `@BuilderParam` 传递，不在参数对象里把 `CustomBuilder` 当普通函数调用。
+
+一个 `WebPortal` 始终挂载在共享 Home：原生界面显示时，它在后方保持网站会话；用户进入账号、工具或授权原图流程时，显示同一会话。没有第二个隐藏登录会话，也没有把网页卡片截图当成原生界面。详情与预览仍由共享 Home 的覆盖层处理。
 
 `PortalControl` 提供 `evaluate`、`currentUrl`、`refresh`、`navigate` 和 `back`，统一操作主 Web 控制器。新窗口使用独立 ControllerHandler 绑定；主窗口和子窗口共用下载委托。原生页面显示期间才调度目录采集，用户操作网站服务时不抢切网站频道。
 
-## 2.0.2 安全区与导航
+## 2.1.0 自适应布局与悬浮导航
+
+发现页移除重复大标题，直接进入搜索与频道内容。`adaptiveGrid` 默认 true：从窗口宽度扣除左右安全区与内容边距，根据内容类型的目标卡片宽度计算列数；电脑壁纸采用较宽目标，头像采用较窄目标。保留手动 1–3 列，关闭自适应后使用手动值，窄屏限制过密列数。旧设置没有该字段时保留默认 true，合法 boolean 才覆盖默认值。
+
+正文根容器不再统一预留导航条高度；WaterFlow 使用 footer 在滚动末端提供 `safeBottom + 76` 的空间，键盘显示时为 12vp。这样图片滚动时能够经过悬浮胶囊下方，而末项仍有空间滚到导航条上方。最终效果、触摸区域、横竖屏和输入框焦点需要设备验收。
+
+[EntryAbility](../entry/src/main/ets/entryability/EntryAbility.ets) 通过 `deviceInfo.sdkApiVersion >= 23` 和 `canIUse('SystemCapability.UIDesign.HDSComponent.Core')` 选择 `loadContent('pages/ImmersiveIndex')`，否则加载普通 Index；高页面加载失败再次加载普通 Index。闭源 `@kit.UIDesignKit` 静态导入仅位于高版本导航组件，API12 入口与共享 Home 不静态导入该模块。这里使用页面模块加载隔离，不采用反射、伪接口或装饰性的空 Tabs。
+
+高版本 [ImmersiveNavigation](../entry/src/main/ets/components/ImmersiveNavigation.ets) 使用真正的 HdsTabs 承载四个 TabContent，每个 TabContent 仅在自己的 index 活动时调用内容 builder，避免同时创建多个共享数据源的 WaterFlow。显式设置 `BarPosition.End`、`BarMode.Fixed`、`vertical(false)`、`barOverlap(true)` 和 `barFloatingStyle`。调用 `hdsMaterial.getSystemMaterialTypes()`，仅在返回值包含 `MaterialType.IMMERSIVE` 时启用 `systemMaterialEffect`，等级为 `MaterialLevel.ADAPTIVE`，并配置 `lightColor`。检测失败或材质不支持时保留同一组件，用 `MaterialType.NONE` 与常规 `COMPONENT_THIN` 模糊回退。
+
+键盘显示时不替换 HdsTabs 分支：底栏高度设为 0、浮动透明度设为 0、页签隐藏且浮动边距归零，保留活动内容与焦点所在的组件树。SDK 没有 `barVisibility` 声明；高度、透明度与焦点的实际联动仍需在目标设备确认。
+
+本机 SDK 声明中 HdsTabs 自 API20 提供，`barFloatingStyle` / `lightColor` / `systemMaterialEffect` 自 API23 提供；相关 HDS 声明未标记 `@systemapi` 或额外权限。不要把到 `26.0.1` 才出现的 `HdsTabsFloatingStyle.barBackgroundColor` 放入 API23 分支。公开 OpenHarmony API26 的 `uiMaterial.ImmersiveMaterial` / `systemMaterial` 是另一套接口，本次未调用。
+
+[官方 OpenHarmony Tabs 文档](https://raw.githubusercontent.com/openharmony/docs/master/zh-cn/application-dev/reference/apis-arkui/arkui-ts/ts-container-tabs.md) 提供通用布局参考；[官方 lazy import 文档](https://raw.githubusercontent.com/openharmony/docs/master/zh-cn/application-dev/arkts-utils/arkts-lazy-import.md) 说明延迟加载在 API12 起支持并有 API12 配置条件。本项目本次未使用 lazy import，通过 EntryAbility 的 `loadContent` 隔离高页面，保留最低 API12。已核实的本地声明路径、行号与版本依据集中在 [验证记录](VALIDATION.md)。
+
+## 账号会话与原生状态桥接设计
+
+“我的”提供原生账号面板与登录、注册、重置密码、刷新状态入口。`PortalControl.openAccount()` 在现有主控制器打开官网 `/account/login?tab=1`，关闭旧子窗口；注册与重置密码进入官网真实路由。`refreshAccount(): Promise<AccountProfile>` 与 `WebPortal.onAccountChanged(profile)` 桥接 `unknown/guest/signedIn`、昵称、头像和实际 `profileUrl`。管理账号跟随观察到的官网个人主页链接。
+
+[SiteAccount](../entry/src/main/ets/services/SiteAccount.ets) 只读同源可见 DOM。官网公开 [header bundle](https://qishuibizhi.com/_next/static/chunks/2smt-r6ln9c_4.js) 的 `account.user` 分支渲染 `a.header-account.header-account-avatar`，`title=user.name`，`aria-label=name + ' 的个人主页'`；访客渲染显式登录链接。检测同时要求可见、同源链接、精确名称标记、无矛盾访客标记；缺失标记保持未知。profileUrl 与原生头像仅接受官网 HTTPS、无 userinfo、默认/443 端口；站外头像退回原生人像图标。
+
+页面完成、活动子窗口、手动刷新、关闭前和应用返回前台更新状态。水合检测最多四轮，每轮 JavaScript 最多 500ms、轮间 250ms，代次使导航前的响应失效；关闭子窗口还校验控制器身份，防止异步等待期间关闭新弹窗。`WebCookieManager.saveCookieAsync()` 请求保存会话，关闭时该操作另限 500ms，不读取 Cookie 内容。登录凭据、验证码、错误反馈由官网表单处理；没有读取输入框、浏览器存储或私有页面状态，没有凭空构造退出接口。
+
+必须使用用户授权的真实账户验收登录、注册、密码重置、登录子窗口与状态返回；退出是否生效、跨重启是否保留会话分别需要实际执行验证。当前没有这些验收结论，不推断未观察到的会员信息、云端历史或自动同步效果。
+
+## 2.0.2 安全区与导航（历史）
 
 设备 2.0.1 的 UITest 证据为：屏幕 1280×2832，根 Stack bounds `[0,136][1280,2734]`；ArkUI 自动安全区与已有手动 padding 叠加，导致导航偏高。2.0.2 在根 Stack 使用 `expandSafeArea` 扩展 SYSTEM / CUTOUT 全边，继续由手动 safe padding 安排内容与系统区域的距离。
 
@@ -31,7 +59,7 @@
 `models/Wallpaper.ets` 导出：
 
 - `Wallpaper`：`id`、`title`、`thumbnail`、`url`、`category`；`width`、`height` 为站点标注尺寸，缺失时回退图片尺寸。`url` 是公开详情或实际来源页，不是授权原图地址。
-- `AppSettings`：默认 `accentColor = '#087F8C'`、`themeMode = 'system'`、`gridColumns = 2`、`compactMode = false`。
+- `AppSettings`：默认 `accentColor = '#087F8C'`、`themeMode = 'system'`、`adaptiveGrid = true`、`gridColumns = 2`、`compactMode = false`。`gridColumns` 保留手动选择；默认由自适应模式计算实际列数。
 
 详情页明确把尺寸标为“站点标注”；预览图片来自缩略图，保存预览不会生成或替代授权原图。
 
@@ -56,7 +84,7 @@ static async saveCachedWallpapers(context: common.UIAbilityContext, items: Wallp
 
 ## 下载与文件
 
-`PublicImageLoader` 自 2.0.1 起统一通过 NetworkKit 匿名获取公开缩略图。2.0.2 显式添加真实应用标识 `User-Agent: QishuiWallpaper/2.0.2 (HarmonyOS; public-thumbnail)`；不添加 Referer、Cookie 或 Authorization，保留 URL 的公开图片变换参数和原主机，不解析或绕过挑战页面。检查 HTTP 200、5 MiB 响应上限、JPEG/PNG/WebP/GIF 文件头与 5000 万源像素上限；HTTP 567 等非 200 响应不缓存，结束时释放 HTTP 资源。任务并发最多 3、排队最多 24，压缩字节 LRU 最多 8 MiB 且 48 项；不缓存共享 PixelMap。每个消费者最多解码 1024×1024 RGBA 且保持宽高比，必须释放自己的 PixelMap。
+`PublicImageLoader` 自 2.0.1 起统一通过 NetworkKit 匿名获取公开缩略图。2.0.2 引入真实应用 UA 修复，2.1.0 保留策略并更新标识为 `User-Agent: QishuiWallpaper/2.1.0 (HarmonyOS; public-thumbnail)`；不添加 Referer、Cookie 或 Authorization，保留 URL 的公开图片变换参数和原主机，不解析或绕过挑战页面。检查 HTTP 200、5 MiB 响应上限、JPEG/PNG/WebP/GIF 文件头与 5000 万源像素上限；HTTP 567 等非 200 响应不缓存，结束时释放 HTTP 资源。任务并发最多 3、排队最多 24，压缩字节 LRU 最多 8 MiB 且 48 项；不缓存共享 PixelMap。每个消费者最多解码 1024×1024 RGBA 且保持宽高比，必须释放自己的 PixelMap。
 
 UA 选择依据来自设备公开目录缓存中的实际失败 URL：4 张 hbimg 图片在匿名、原 URL 与 Accept 不变时，精确默认 UA `libcurl-agent/1.0` 均返回 HTTP 567 / TencentEdgeOne / text/html（7351 或 7352 字节）；应用 UA 均返回 HTTP 200 / WebP（依次 51858、46048、36418、56600 字节）。dtstatic 对照在两种 UA 下均为 HTTP 200 / JPEG（46511 字节）。这是一组公开缩略图的可复现网络对照，不能推断所有图片永久可用或 2.0.2 真机已经验证通过。
 
@@ -69,6 +97,10 @@ UA 选择依据来自设备公开目录缓存中的实际失败 URL：4 张 hbim
 `WebPortal` 的 WebDownloadDelegate 保留网站实际下载流程；下载临时文件同样先用 `.part`，完成后改名。`DownloadStore` 扫描应用私有壁纸目录、排除临时文件、按修改时间排序，使用 DocumentViewPicker 和文件复制导出。只申请 INTERNET 权限，不申请全盘文件访问。
 
 ## 回归验证
+
+2.1.0 最终集成构建于 2026-11-25 成功退出（`BUILD SUCCESSFUL in 5 s 243 ms`）；四个测试脚本合计 **40/40 通过**：11 项持久化、6 项数据源、11 项图片服务、12 项账号桥接。2.1.0 尚未完成真机验收，历史 2.0.1 截图不能当作新版材质、布局、图片与账号状态的验收证据。交付 unsigned HAP，用户应使用原有签名覆盖安装，不卸载、不清数据。
+
+以下测试数量与设备记录属于历史版本：
 
 `tools/test-services.mjs` 使用 Node 24 的 `stripTypeScriptTypes` 转译实际模型和服务，无第三方测试依赖。Preferences mock 限制每值 8192 UTF-8 字节、模拟 UTF-8 转码、分开内存缓存和已提交数据，并支持重启与故障注入。10 项测试覆盖默认/损坏数据、设置校验、缓存去重及上限、长中文/emoji 收藏、队列失败恢复、两阶段 flush 失败后的旧磁盘快照恢复。
 
