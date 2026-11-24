@@ -1,8 +1,22 @@
 # 第二版验证记录
 
-记录起始日期：2026-11-24（Asia/Hong_Kong）。当前版本：2.1.0 / versionCode 2001000；包名：`com.qishui.wallpaper`。下文保留 2.0.0–2.0.2 的历史证据，不能据此认定 2.1.0 已完成真机验收。
+记录起始日期：2026-11-24（Asia/Hong_Kong）。当前版本：2.1.1 / versionCode 2001001；包名：`com.qishui.wallpaper`。下文保留 2.0.0–2.0.2 的历史证据，不能据此认定 2.1.1 已完成真机验收。
 
-## 2.1.0 集成状态与验收边界
+## 2.1.1 导航修订（2026-11-25）
+
+2.1.0 用户报告：导航未沉浸、位置偏高，点击“我的”后再点“发现”才显示“我的”。编译产物证实导出 builder 捕获首次参数对象，后续原生页签与 Home 页面状态脱节。
+
+修订为固定身份的 `@Observed NavigationShellOptions`，子组件用 `@ObjectLink`，通过普通 `NavigationShellContext` 持有模型代理。不能直接把模型作为导出 builder 参数：编译器会插入 `ObservedObject.GetRawObject`，剥掉唯一观察代理；`@ObjectLink` 不会重新包装 raw 对象。普通 holder 的嵌套属性保留代理，aboutToAppear 绑定同一对象，切页与返回更新 index，安全区、窗口宽度、键盘和主题变化均同步。
+
+运行时实现依据：[GetRawObject / ObservedObject](https://raw.githubusercontent.com/openharmony/arkui_ace_engine/master/frameworks/bridge/declarative_frontend/state_mgmt/src/lib/common/observed_object.ts)、[ObjectLink 订阅](https://raw.githubusercontent.com/openharmony/arkui_ace_engine/master/frameworks/bridge/declarative_frontend/state_mgmt/src/lib/partial_update/pu_synced_property_object_nested.ts)、[State 复用观察代理](https://raw.githubusercontent.com/openharmony/arkui_ace_engine/master/frameworks/bridge/declarative_frontend/state_mgmt/src/lib/partial_update/pu_observed_property.ts)。本机最终编译缓存另行核对 holder 传递及 ObjectLink 构造，没有用 Node 模拟替代 ArkUI 编译检查。
+
+SDK common.d.ts:18629–18630 明确 expandSafeArea 不传递父子；18656–18691 明确该接口仅扩展绘制，而 ignoreLayoutSafeArea 可改变布局，matchParent 可同步扩展尺寸。高版本 Entry 改用 matchParent + ignoreLayoutSafeArea(SYSTEM, ALL)，HdsTabs 使用 matchParent + ignoreLayoutSafeArea(SYSTEM, BOTTOM)，底部间距保留一次 safeBottom + 5。仅在已有 API23+ 隔离页面调用；API12 公共页面没有新增高版本接口。保留 barOverlap(true)、活动页唯一挂载及滚动末端 footer；不支持系统沉浸材质时，普通模糊底色 alpha 从 D9 调低至深色 A6 / 浅色 B3。无法从声明证明 HdsTabs 内部默认安全区值，因此不把此修订写成已实测位置结论。
+
+最终回归 **45/45 通过、0 失败**：原有 40 项，加 5 项真实 Home 方法测试（首击我的、连续切页与重复事件、安全区/旋转宽度/键盘/主题、builder holder 的代理保留、返回发现）。测试通过 Node 转译真实方法，仅模拟 ArkUI Watch/GetRawObject/ObjectLink 边界，不是设备 UI 测试。2.1.1 ArkTS、HAP 打包及 PackingCheck 构建成功，首次最终版本完整构建耗时 5 s 160 ms。保留 API12 与隔离高版本接口兼容性提示、原有弃用/异常提示和未签名警告。
+
+交付为 unsigned HAP，使用原有身份同签名覆盖安装，版本号 2.1.1 / 2001001。尚未签装新包：请验证“我的”首击进入、四页来回切换与返回；确认底栏距手势区位置、正文从栏下穿过、末项可露出、输入时收起/关闭后恢复、主题和横竖屏；系统沉浸材质与账号登录仍需设备验证。
+
+## 2.1.0 集成状态与验收边界（历史）
 
 最终集成构建于 2026-11-25 完成：`node tools/build.mjs` 返回退出码 0，`BUILD SUCCESSFUL in 5 s 243 ms`，ArkTS、HAP 打包及 PackingCheck 通过。执行 `node --test tools/test-services.mjs tools/test-wallpaper-data-source.mjs tools/test-public-images.mjs tools/test-account.mjs`，**40/40 通过、0 失败**：11 项持久化、6 项数据源、11 项图片服务、12 项账号桥接。包括旧设置的自适应迁移和手动模式重启恢复、账号正面/访客/未知证据、同源链接、活动弹窗、水合重试、陈旧响应、弹窗替换竞态和等待上限。构建仍有最低 API12 与隔离高版本 HDS 调用的兼容性提示、SDK 异常/弃用提示，以及未配置签名的预期警告。
 

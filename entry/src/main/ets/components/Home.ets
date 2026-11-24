@@ -8,7 +8,7 @@ import { PreviewDownload } from '../services/PreviewDownload';
 import { SiteCatalog } from '../services/SiteCatalog';
 import { WebPortal, PortalControl } from '../components/WebPortal';
 import { PublicThumbnail } from './PublicThumbnail';
-import { NavigationShellOptions } from '../models/NavigationShellOptions';
+import { NavigationShellOptions, NavigationShellContext } from '../models/NavigationShellOptions';
 import { AccountProfile } from '../models/AccountProfile';
 
 interface SectionTitleContent {
@@ -29,13 +29,13 @@ export class HomeControl {
 @Component
 export struct Home {
   control: HomeControl = new HomeControl();
-  @BuilderParam navigationShell: (options: NavigationShellOptions, content: () => void) => void = this.BasicNavigationShell;
+  @BuilderParam navigationShell: (context: NavigationShellContext, content: () => void) => void = this.BasicNavigationShell;
   @StorageLink('systemDark') @Watch('updateBars') private systemDark: boolean = false;
   @StorageLink('safeTop') private safeTop: number = 0;
-  @StorageLink('safeBottom') private safeBottom: number = 0;
-  @StorageLink('safeLeft') private safeLeft: number = 0;
-  @StorageLink('safeRight') private safeRight: number = 0;
-  @StorageLink('keyboardShown') private keyboardShown: boolean = false;
+  @StorageLink('safeBottom') @Watch('syncNavigationOptions') private safeBottom: number = 0;
+  @StorageLink('safeLeft') @Watch('syncNavigationOptions') private safeLeft: number = 0;
+  @StorageLink('safeRight') @Watch('syncNavigationOptions') private safeRight: number = 0;
+  @StorageLink('keyboardShown') @Watch('syncNavigationOptions') private keyboardShown: boolean = false;
   @StorageLink('foregroundTick') @Watch('onForegroundChanged') private foregroundTick: number = 0;
   @State private account: AccountProfile = new AccountProfile();
   @State private accountRefreshing: boolean = false;
@@ -57,8 +57,10 @@ export struct Home {
   @State private portalUrl: string = 'https://qishuibizhi.com/';
   @State private previewBusy: boolean = false;
   @State private colorInput: string = '#087F8C';
-  @State private viewportWidth: number = 390;
+  @State @Watch('syncNavigationOptions') private viewportWidth: number = 390;
+  @State private navigationOptions: NavigationShellOptions = new NavigationShellOptions();
   @State private filePreview: string = '';
+  private navigationContext: NavigationShellContext = new NavigationShellContext();
   private portalControl: PortalControl = new PortalControl();
   private cardSource: WallpaperDataSource = new WallpaperDataSource();
   private timer: number = -1;
@@ -93,6 +95,9 @@ export struct Home {
     this.control.onBack = () => this.onBackPress();
     this.control.onShow = () => { this.refreshAccount(); };
     this.alive = true;
+    this.navigationContext.options = this.navigationOptions;
+    this.navigationOptions.onChange = (index: number) => this.selectTab(index);
+    this.syncNavigationOptions();
     this.restore();
     this.timer = setTimeout(() => { this.serviceAttached = true; this.collect(0); }, 2500);
   }
@@ -112,6 +117,7 @@ export struct Home {
     this.updateBars();
   }
   private updateBars(): void {
+    this.syncNavigationOptions();
     try {
       window.getLastWindow(this.context()).then((win: window.Window) => {
         win.setWindowBackgroundColor(this.pageBackground());
@@ -335,7 +341,21 @@ export struct Home {
     });
   }
   private updateVisibleData(): void {
+    this.syncNavigationOptions();
     this.cardSource.update(this.visibleItems());
+  }
+  private syncNavigationOptions(): void {
+    // Keep one observed identity: exported builders capture their initial argument.
+    const options = this.navigationOptions;
+    options.index = this.tab;
+    options.dark = this.dark();
+    options.accentColor = this.settings.accentColor;
+    options.accentInk = this.accentInk();
+    options.foreground = this.foreground();
+    options.secondary = this.secondary();
+    options.safeBottom = this.safeBottom;
+    options.width = Math.max(1, this.viewportWidth - this.safeLeft - this.safeRight);
+    options.keyboardShown = this.keyboardShown;
   }
   private columns(): string {
     const available = Math.max(1, this.viewportWidth - this.safeLeft - this.safeRight - 24);
@@ -641,7 +661,7 @@ export struct Home {
         this.ServiceRow('意见反馈', '告诉我们你的想法', 'https://qishuibizhi.com/feedback')
         Text('本地收藏与外观设置保存在本机。账号、原图权限及云端数据由汽水网站提供。')
           .fontSize(12).fontColor(this.secondary()).lineHeight(20).width('100%').padding({ top: 16, bottom: 12 })
-        Text('汽水壁纸 · 2.1.0').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
+        Text('汽水壁纸 · 2.1.1').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
       }.padding({ left: 20, right: 20, bottom: this.scrollBottomInset() }).width('100%')
     }.scrollBar(BarState.Off).width('100%').height('100%')
   }
@@ -694,7 +714,7 @@ export struct Home {
     else { this.SettingsPage() }
   }
   @Builder
-  private BasicNavigationShell(options: NavigationShellOptions, content: () => void) {
+  private BasicNavigationShell(context: NavigationShellContext, content: () => void) {
     Stack({ alignContent: Alignment.Bottom }) {
       this.CurrentPage()
       if (!this.keyboardShown) {
@@ -727,11 +747,7 @@ export struct Home {
         .hitTestBehavior(this.portalOpen ? HitTestMode.Default : HitTestMode.None)
         .accessibilityLevel(this.portalOpen ? 'auto' : 'no-hide-descendants')
       Column() {
-        this.navigationShell({ index: this.tab, dark: this.dark(), accentColor: this.settings.accentColor,
-          accentInk: this.accentInk(), foreground: this.foreground(), secondary: this.secondary(),
-          safeBottom: this.safeBottom, width: Math.max(1, this.viewportWidth - this.safeLeft - this.safeRight),
-          keyboardShown: this.keyboardShown, onChange: (index: number) => this.selectTab(index) },
-          () => { this.CurrentPage(); })
+        this.navigationShell(this.navigationContext, () => { this.CurrentPage(); })
       }.width('100%').height('100%').padding({ top: this.safeTop, left: this.safeLeft, right: this.safeRight })
         .backgroundColor(this.pageBackground())
         .visibility(this.portalOpen ? Visibility.Hidden : Visibility.Visible)

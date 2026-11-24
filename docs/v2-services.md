@@ -1,12 +1,18 @@
-# 2.1.0 数据与服务设计
+# 2.1.1 数据与服务设计
 
 ## 运行结构
 
-共享 [Home](../entry/src/main/ets/components/Home.ets) 负责发现频道、WaterFlow 卡片、搜索、详情、本地收藏、下载和设置。普通 [Index](../entry/src/main/ets/pages/Index.ets) 与高版本 [ImmersiveIndex](../entry/src/main/ets/pages/ImmersiveIndex.ets) 为两个 Entry wrapper，以真实容器作为根并保留 `onBackPress` 代理。导航通过 `@BuilderParam navigationShell(options, content)` 注入；内容通过独立 `@BuilderParam` 传递，不在参数对象里把 `CustomBuilder` 当普通函数调用。
+共享 [Home](../entry/src/main/ets/components/Home.ets) 负责发现频道、WaterFlow 卡片、搜索、详情、本地收藏、下载和设置。普通 [Index](../entry/src/main/ets/pages/Index.ets) 与高版本 [ImmersiveIndex](../entry/src/main/ets/pages/ImmersiveIndex.ets) 为两个 Entry wrapper，以真实容器作为根并保留 `onBackPress` 代理。导航通过 `@BuilderParam navigationShell(context, content)` 注入；内容通过独立 `@BuilderParam` 传递，不在参数对象里把 `CustomBuilder` 当普通函数调用。
 
 一个 `WebPortal` 始终挂载在共享 Home：原生界面显示时，它在后方保持网站会话；用户进入账号、工具或授权原图流程时，显示同一会话。没有第二个隐藏登录会话，也没有把网页卡片截图当成原生界面。详情与预览仍由共享 Home 的覆盖层处理。
 
 `PortalControl` 提供 `evaluate`、`currentUrl`、`refresh`、`navigate` 和 `back`，统一操作主 Web 控制器。新窗口使用独立 ControllerHandler 绑定；主窗口和子窗口共用下载委托。原生页面显示期间才调度目录采集，用户操作网站服务时不抢切网站频道。
+
+## 2.1.1 共享导航观察状态
+
+Home 保留唯一 `@State NavigationShellOptions`，模型使用 `@Observed`。普通 `NavigationShellContext.options` 在 aboutToAppear 绑定该观察代理；导出 builder 接收固定 context，从其 options 属性交给子组件的 `@ObjectLink`。不能直接传模型：编译器会生成 GetRawObject，ObjectLink 收到 raw 后不会自动重新观察。切页/系统返回、设置/系统主题、安全区、窗口宽度、键盘变化均经实际 Home 方法更新同一模型，不在 build 阶段写状态。
+
+高版本入口以 matchParent + ignoreLayoutSafeArea(SYSTEM, ALL) 扩展布局，HdsTabs 以 matchParent + ignoreLayoutSafeArea(SYSTEM, BOTTOM) 对齐底部，浮栏只保留 safeBottom + 5。expandSafeArea 仅扩展绘制，不能据此保证布局到底；新接口仅在原有 API23+ 页面调用。普通模糊回退降低底色不透明度，支持设备仍按真实能力启用系统材质。编译与 45 项回归通过，实机位置、触摸、键盘和材质仍待新包签装确认。
 
 ## 2.1.0 自适应布局与悬浮导航
 

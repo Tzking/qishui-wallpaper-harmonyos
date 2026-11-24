@@ -1,3 +1,4 @@
+@Observed
 export class NavigationShellOptions {
   index: number = 0;
   dark: boolean = false;
@@ -9,4 +10,10 @@ export class NavigationShellOptions {
   width: number = 390;
   keyboardShown: boolean = false;
   onChange: (index: number) => void = () => {};
+}
+
+// Exported @Builder arguments are unwrapped by ArkUI's compiler. Keep the
+// observed model nested in a plain holder so @ObjectLink receives its proxy.
+export class NavigationShellContext {
+  options: NavigationShellOptions = new NavigationShellOptions();
 }

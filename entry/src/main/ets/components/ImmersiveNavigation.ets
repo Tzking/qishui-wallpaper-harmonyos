@@ -1,9 +1,9 @@
 import { HdsTabs, hdsMaterial } from '@kit.UIDesignKit';
-import { NavigationShellOptions } from '../models/NavigationShellOptions';
+import { NavigationShellOptions, NavigationShellContext } from '../models/NavigationShellOptions';
 
 @Component
 struct ImmersiveNavigationView {
-  @Prop options: NavigationShellOptions = new NavigationShellOptions();
+  @ObjectLink options: NavigationShellOptions;
   @State private immersiveMaterial: boolean = false;
   @BuilderParam pageContent: () => void = this.EmptyContent;
 
@@ -48,13 +48,15 @@ struct ImmersiveNavigationView {
       TabContent() {
         if (this.options.index === 3) { this.pageContent() }
       }.tabBar(this.NavigationItem(3, '我的', $r('sys.symbol.person')))
-    }.width('100%').height('100%')
+    }.width(LayoutPolicy.matchParent).height(LayoutPolicy.matchParent)
+      // Unlike expandSafeArea, this extends measured layout to the window bottom.
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM])
       .vertical(false).barMode(BarMode.Fixed).scrollable(false)
       .animationDuration(0).barOverlap(true)
       // Keep the Tabs and focused page alive while collapsing only its tab bar.
       .barHeight(this.options.keyboardShown ? 0 : 54)
       .barBackgroundColor(this.immersiveMaterial ? Color.Transparent :
-        (this.options.dark ? '#D91C2026' : '#D9FFFFFF'))
+        (this.options.dark ? '#A61C2026' : '#B3FFFFFF'))
       .barBackgroundBlurStyle(this.immersiveMaterial ? BlurStyle.NONE : BlurStyle.COMPONENT_THIN,
         { colorMode: this.options.dark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
       .barFloatingStyle({
@@ -73,12 +75,12 @@ struct ImmersiveNavigationView {
         }
       })
       .onChange((index: number) => {
-        if (index !== this.options.index) { this.options.onChange(index); }
+        this.options.onChange(index);
       })
   }
 }
 
 @Builder
-export function ImmersiveNavigation(options: NavigationShellOptions, content: () => void) {
-  ImmersiveNavigationView({ options: options, pageContent: content })
+export function ImmersiveNavigation(context: NavigationShellContext, content: () => void) {
+  ImmersiveNavigationView({ options: context.options, pageContent: content })
 }

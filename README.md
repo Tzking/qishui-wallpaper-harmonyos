@@ -1,8 +1,14 @@
-# 汽水壁纸 · HarmonyOS 2.1.0
+# 汽水壁纸 · HarmonyOS 2.1.1
 
 基于 https://qishuibizhi.com/ 的 HarmonyOS Stage 应用，使用 ArkTS / ArkUI / ArkWeb。第二版将发现、瀑布流卡片、详情、本地收藏、下载管理和个性化设置放在 HAP 内由 ArkUI 实现；网站服务负责内容来源、账号与原图授权。
 
-## 2.1.0 修订
+## 2.1.1 导航修复
+
+- 修复“先点我的、再点发现才显示我的”的错位：导航状态使用固定身份的 `@Observed` 模型和 `@ObjectLink`。通过普通 `NavigationShellContext` 持有观察代理，绕过导出 builder 对直接参数生成的 `GetRawObject` 解包；页签、页面、安全区、宽度、主题和键盘状态持续同步。
+- 高版本入口与 HdsTabs 使用 `LayoutPolicy.matchParent` 和 `ignoreLayoutSafeArea` 扩展实际布局，替代只扩展绘制区域的做法；浮栏仅保留一次 `safeBottom + 5`，正文继续使用 `barOverlap(true)` 与滚动末端 footer。不支持沉浸材质时，普通模糊底色进一步降低不透明度。
+- 45/45 回归通过，ArkTS 与 PackingCheck 构建通过；新增首击“我的”、连续四页切换、返回发现、运行时主题/安全区/键盘及 builder 观察代理传递测试。测试中的 ArkUI 边界为模拟，另行核查真实编译产物；2.1.1 的实际导航位置、触摸和系统光感仍需签名安装后验收。
+
+## 2.1.0 修订（历史）
 
 - 移除发现页重复的大标题，保留搜索与频道入口。网格默认启用 `adaptiveGrid = true`，根据可用宽度和手机壁纸、电脑壁纸、头像的内容类型计算列数；仍提供手动 1–3 列，窄屏会限制列数以维持可读性。
 - 正文延伸到浮动导航下方，WaterFlow 的 footer 提供末尾滚动空间，末项可完整滚到胶囊上方；取消整个正文容器的固定底部预留。最终遮挡、触摸和键盘行为仍待新版本真机验收。
@@ -65,7 +71,7 @@
 
 最低兼容与目标配置为 **HarmonyOS 5.0.0 / API 12**。本次编译环境是 **HarmonyOS 26.0.1 Beta1 / Hvigor 6.26.20**。旧版 SDK、不同设备上的运行兼容性尚未全面实测。
 
-**2.1.0 HAP 为未签名产物，需用户使用原有签名身份覆盖安装；不要卸载或清除应用数据。** 历史 HDC 记录确认用户曾自行签装 2.0.1 / 2000001；其截图与 UITest 仅用于定位旧版 HTTP 567 和安全区问题，不是新版验收结果。2.1.0 尚未完成真机验收，构建、Node 回归和旧截图不能证明新材质、网格、键盘、图片或账号流程已经在设备通过。工程不包含开发者证书、私钥或设备签名信息。
+**2.1.1 HAP 为未签名产物，需用户使用原有签名身份覆盖安装；不要卸载或清除应用数据。** 历史 HDC 记录确认用户曾自行签装 2.0.1 / 2000001；其截图与 UITest 仅用于定位旧版 HTTP 567 和安全区问题，不是新版验收结果。2.1.0 已收到导航切换错位、位置偏高与未沉浸的设备反馈；2.1.1 完成代码修订，构建与模拟回归不替代新版实机验收。工程不包含开发者证书、私钥或设备签名信息。
 
 ## 构建与测试（Windows）
 
@@ -73,7 +79,7 @@
 
 ```powershell
 node tools/build.mjs
-node --test tools/test-services.mjs tools/test-wallpaper-data-source.mjs tools/test-public-images.mjs tools/test-account.mjs
+node --test tools/test-services.mjs tools/test-wallpaper-data-source.mjs tools/test-public-images.mjs tools/test-account.mjs tools/test-navigation.mjs
 ```
 
 测试需要 Node.js 24，使用内置 TypeScript 类型擦除，无额外测试依赖。测试检查真实持久化、瀑布流数据源及图片服务的读写、中文/emoji、分块、失败恢复、分页通知、限流、取消、格式与大小限制等行为，不替代鸿蒙设备验证。
@@ -95,19 +101,19 @@ entry/build/default/outputs/default/entry-default-unsigned.hap
 
 ## Git 版本与交付
 
-工作目录已初始化 Git，第一版保存在 `v1.0.0` 标签及基线提交 `59cdebf`，第二版位于 `feat/native-v2` 分支，版本依次标记为 `v2.0.0`、`v2.0.1`、`v2.0.2`、`v2.1.0`。签名材料、研究缓存、编译输出和交付包不进入版本控制。
+工作目录已初始化 Git，第一版保存在 `v1.0.0` 标签及基线提交 `59cdebf`，第二版位于 `feat/native-v2` 分支，版本依次标记为 `v2.0.0`、`v2.0.1`、`v2.0.2`、`v2.1.0`、`v2.1.1`。签名材料、研究缓存、编译输出和交付包不进入版本控制。
 
-2.1.0 交付位于 `dist`：
+2.1.1 交付位于 `dist`：
 
-- `qishui-harmonyos-2.1.0-unsigned.hap`：未签名安装包。
-- `qishui-harmonyos-2.1.0-source.zip`：从 `v2.1.0` 导出的源码，不含 `.git` 或本机签名配置。
-- `qishui-harmonyos-2.1.0-history.bundle`：包括历史提交与发布标签的 Git bundle。
-- `SHA256SUMS-2.1.0.txt`：以上三个文件的 SHA-256 校验值。
+- `qishui-harmonyos-2.1.1-unsigned.hap`：未签名安装包。
+- `qishui-harmonyos-2.1.1-source.zip`：从 `v2.1.1` 导出的源码，不含 `.git` 或本机签名配置。
+- `qishui-harmonyos-2.1.1-history.bundle`：包括历史提交与发布标签的 Git bundle。
+- `SHA256SUMS-2.1.1.txt`：以上三个文件的 SHA-256 校验值。
 
 需要历史提交时可克隆：
 
 ```powershell
-git clone -b feat/native-v2 dist/qishui-harmonyos-2.1.0-history.bundle qishui-harmonyos
+git clone -b feat/native-v2 dist/qishui-harmonyos-2.1.1-history.bundle qishui-harmonyos
 ```
 
 ## 主要目录
