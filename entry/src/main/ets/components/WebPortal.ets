@@ -4,16 +4,17 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { DownloadStore } from '../services/DownloadStore';
 import { SiteAccount } from '../services/SiteAccount';
 import { AccountProfile } from '../models/AccountProfile';
+import { OriginalBridge } from '../services/OriginalSource';
 
 const HOME_URL: string = 'https://qishuibizhi.com/';
 
-export class PortalControl {
+export class PortalControl implements OriginalBridge {
   onBack: () => boolean = () => false;
   evaluate: (script: string) => Promise<string> = (script: string) => Promise.resolve('');
   currentUrl: () => string = () => '';
   refresh: () => void = () => {};
-  dismiss: () => void = () => {};
-  refreshAccount: () => Promise<AccountProfile> = () => Promise.resolve(new AccountProfile());
+  dismiss: () => Promise<void> = () => Promise.resolve();
+  refreshAccount: (reload?: boolean) => Promise<AccountProfile> = (reload?: boolean) => Promise.resolve(new AccountProfile());
   openAccount: () => void = () => {};
   navigate: (url: string) => void = (url: string) => {};
 
@@ -36,6 +37,7 @@ export struct WebPortal {
   private accountGeneration: number = 0;
   private accountTask: Promise<AccountProfile> | undefined = undefined;
   private closing: boolean = false;
+  private accountLoading: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
   private popupController: webview.WebviewController = new webview.WebviewController();
   private popupHandler?: ControllerHandler;
@@ -58,8 +60,8 @@ export struct WebPortal {
 
   aboutToAppear(): void {
     this.control.onBack = () => this.back();
-    this.control.dismiss = () => { this.closePopup(); };
-    this.control.refreshAccount = () => this.refreshAccount();
+    this.control.dismiss = () => this.dismiss();
+    this.control.refreshAccount = (reload?: boolean) => reload ? this.reloadAccount() : this.refreshAccount();
     this.control.openAccount = () => {
       this.control.navigate(SiteAccount.LOGIN_URL);
     };
@@ -82,8 +84,7 @@ export struct WebPortal {
     this.control.refresh = (): void => {
       if (this.controllerReady) {
         try {
-          this.activeController().refresh();
-          this.refreshAccount();
+          this.reloadAccount();
         } catch (_) {
           this.pageError = true;
           this.progress = 100;
@@ -95,6 +96,7 @@ export struct WebPortal {
       try {
         this.clearPopup();
         this.invalidateAccount();
+        this.accountLoading = true;
         this.pageError = false;
         this.progress = 0;
         this.controller.loadUrl(url);
@@ -143,7 +145,7 @@ export struct WebPortal {
 
   aboutToDisappear(): void {
     this.control.onBack = () => false;
-    this.control.dismiss = () => {};
+    this.control.dismiss = () => Promise.resolve();
     this.control.evaluate = (script: string): Promise<string> => Promise.resolve('');
     this.control.currentUrl = () => '';
     this.control.refresh = () => {};
@@ -173,6 +175,7 @@ export struct WebPortal {
     }
     this.clearPopup();
     this.invalidateAccount();
+    this.accountLoading = true;
     this.pageError = false;
     try {
       this.controller.loadUrl(this.url);
@@ -207,6 +210,46 @@ export struct WebPortal {
     } catch (_) { return new AccountProfile(); }
   }
 
+  private async persistSession(): Promise<void> {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 500);
+      try {
+        webview.WebCookieManager.saveCookieAsync().then(() => {
+          clearTimeout(timer);
+          resolve();
+        }).catch(() => { clearTimeout(timer); resolve(); });
+      } catch (_) { clearTimeout(timer); resolve(); }
+    });
+  }
+
+  private async dismiss(): Promise<void> {
+    // Home must await this before replacing the login document with the catalog.
+    await this.refreshAccount();
+    await this.persistSession();
+    await this.closePopup();
+  }
+
+  private async reloadAccount(): Promise<AccountProfile> {
+    if (!this.controllerReady) { return new AccountProfile(); }
+    const controller = this.activeController();
+    this.invalidateAccount();
+    this.accountLoading = true;
+    try { controller.refresh(); } catch (_) {
+      this.accountLoading = false;
+      this.pageError = true;
+      this.progress = 100;
+      return new AccountProfile();
+    }
+    // Do not inspect the previous guest DOM between refresh() and pageBegin.
+    // Navigation end starts its own check with the current generation.
+    for (let attempt = 0; attempt < 60 && this.accountLoading; attempt++) {
+      await new Promise<void>((resolve) => { setTimeout(resolve, 100); });
+      if (!this.controllerReady || controller !== this.activeController()) { return new AccountProfile(); }
+    }
+    if (this.accountLoading) { return new AccountProfile(); }
+    return this.refreshAccount();
+  }
+
   private refreshAccount(): Promise<AccountProfile> {
     if (this.accountTask) { return this.accountTask; }
     const generation = this.accountGeneration;
@@ -224,7 +267,9 @@ export struct WebPortal {
     // pageEnd precedes client hydration on this site. Retry explicit guest and
     // unknown states as well; absence of the login link never proves login.
     for (let attempt = 0; attempt < 4; attempt++) {
-      if (!this.controllerReady || generation !== this.accountGeneration) { return new AccountProfile(); }
+      if (!this.controllerReady || generation !== this.accountGeneration || this.accountLoading) {
+        return new AccountProfile();
+      }
       profile = await this.readAccount(controller);
       if (generation !== this.accountGeneration) { return new AccountProfile(); }
       if (profile.status === 'signedIn') { break; }
@@ -248,29 +293,21 @@ export struct WebPortal {
     // with the same ArkWeb session rather than retaining its old guest DOM.
     await this.refreshAccount();
     if (!this.popupOpen || this.popupController !== controller) { return; }
+    await this.persistSession();
+    if (!this.popupOpen || this.popupController !== controller) { return; }
     this.clearPopup();
-    this.invalidateAccount();
-    try { this.controller.refresh(); } catch (_) {}
-    this.refreshAccount();
+    // The main document can still contain its pre-login guest header. Wait for
+    // the actual reload before accepting any negative account evidence.
+    await this.reloadAccount();
   }
 
   private async finish(): Promise<void> {
     if (this.closing) { return; }
     this.closing = true;
     try {
-      await this.refreshAccount();
-      // Persist using ArkWeb's API without reading any session values. Neither
-      // a stalled page nor a stalled disk write may trap the close button.
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 500);
-        try {
-          webview.WebCookieManager.saveCookieAsync().then(() => {
-            clearTimeout(timer);
-            resolve();
-          }).catch(() => { clearTimeout(timer); resolve(); });
-        } catch (_) { clearTimeout(timer); resolve(); }
-      });
-      this.clearPopup();
+      // Keep the active login window until dismiss has read it, persisted the
+      // session and reloaded the main document. Home may then dismiss again.
+      await this.dismiss();
       this.onClose();
     } finally { this.closing = false; }
   }
@@ -298,17 +335,7 @@ export struct WebPortal {
   private retry(): void {
     this.pageError = false;
     this.progress = 0;
-    try {
-      if (this.popupOpen) {
-        this.popupController.refresh();
-      } else if (this.controllerReady) {
-        this.controller.refresh();
-      }
-    } catch (_) {
-      this.pageError = true;
-      this.progress = 100;
-    }
-    this.refreshAccount();
+    this.reloadAccount();
   }
 
   private accentInk(): string {
@@ -374,6 +401,7 @@ export struct WebPortal {
       .onPageBegin(() => {
         if (isPopup === this.popupOpen) {
           this.invalidateAccount();
+          this.accountLoading = true;
           this.progress = 0;
           this.pageError = false;
         }
@@ -383,8 +411,9 @@ export struct WebPortal {
           this.onPageLoaded();
         }
         if (isPopup === this.popupOpen) {
+          this.accountLoading = false;
           this.refreshAccount();
-          try { webview.WebCookieManager.saveCookieAsync().catch(() => {}); } catch (_) {}
+          this.persistSession();
         }
       })
       .onProgressChange((event) => {

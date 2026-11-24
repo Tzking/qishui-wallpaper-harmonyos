@@ -1,8 +1,44 @@
 # 第二版验证记录
 
-记录起始日期：2026-11-24（Asia/Hong_Kong）。当前版本：2.1.1 / versionCode 2001001；包名：`com.qishui.wallpaper`。下文保留 2.0.0–2.0.2 的历史证据，不能据此认定 2.1.1 已完成真机验收。
+记录起始日期：2026-11-24（Asia/Hong_Kong）。当前版本：2.2.0 / versionCode 2002000；包名：`com.qishui.wallpaper`。下文保留 2.0.0–2.0.2 的历史证据，不能据此认定 2.2.0 已完成真机验收。
 
-## 2.1.1 导航修订（2026-11-25）
+## 2.2.0 原图、账号与界面验证（2026-11-25）
+
+本轮针对“获取原图只提示网站操作”“关闭登录页面或刷新后误报未登录”与界面反馈做集成修订。包名仍为 com.qishui.wallpaper，versionCode 升至 2002000，原有设置、收藏和下载目录兼容；没有安装、卸载或清除设备数据。
+
+### 原图来源与下载证据
+
+匿名浏览器正常操作 [官网](https://qishuibizhi.com/) 公开卡片，确认 dialog.detail-modal 中 detail-progressive-full 的 currentSrc、自然尺寸和 detail-meta 标注一致。detail-position 显示 1 / 29，29 个 detail-thumbnail 中只有当前按钮 aria-current=true；此公开标识在全图加载、缩略占位图移除后仍保留。Huaban 查看器可能在 hbimg.huabanimg.com 与 gd-hbimg.huaban.com 之间正常回退，只有这对已观察主机在身份比较时归一，实际下载 URL 不改写。查询参数中的图片 ID 保留，仅已知尺寸/格式变换用于身份比较。
+
+下载准备后的主按钮是“分享”，实际文件按钮是 detail-save-options 内的“下载文件”。代码精确区分准备与文件下载，未把分享误作下载。真实官网搜索表单提交风景进入 /search?word=%E9%A3%8E%E6%99%AF，正常得到卡片；旧收藏使用此公开路由恢复，始终核对缩略图身份，不能仅凭标题认图。定位预算 24 秒，单次脚本另有限时 1.8 秒；已匹配但全图未就绪时有界回退至官网授权操作。原图准备期间暂停原生目录采集及手动账号刷新，结束后恢复原频道。
+
+OriginalFileDownload 使用真实应用 UA、仅 Accept 与 User-Agent 请求头匿名获取精确已显示的公开原图 URL，64MiB / 90 秒上限，受支持图片 MIME + 魔数验证，原字节流式写入和 .part 原子改名；AVIF/HEIC/HEIF 验证 ftyp 品牌。失败清理，HTML/未知格式不保存为图片。真实 CDN 存在 image/jpeg 响应头配 PNG 字节的情况，因此对 JPEG/PNG/WebP/GIF 以已验证魔数确定扩展名，不重新编码；容器类型仍要求匹配。实际网络探测与最终回归结果见下文，不将 Node 测试当作设备 NetworkKit 验收。
+
+### 账号与原生界面
+
+WebPortal 的 refreshAccount(true) 等待真实重载 pageEnd，重载期间不发布残留访客 DOM。子窗口关闭先完成当前窗口账号读取与 Cookie 系统保存，再刷新主文档并重读。Home.closePortal 等待 dismiss；关闭详情脚本额外有 500ms 上限，防止网页脚本卡住关闭。未知保留已有登录记录并注明会话待确认，手动刷新实际重载。未读取 Cookie 值、输入框、浏览器存储或私有 React 状态。
+
+更新原生搜索区、卡片、详情操作面板、真实下载反馈和收藏失败回滚；下载列表将底部安全空间置于滚动末端，使正文可继续从悬浮导航后经过。保留 2.1.1 的观察代理修复、单一活动 TabContent、系统材质能力检测及隔离 API23+ 路径，公共 Home 没有新增高版本 API。
+
+### 最终检查
+
+最终完整回归 **86/86 通过、0 失败**，3.614 秒：13 项持久化、6 项数据源、11 项缩略图/预览、16 项账号桥接、5 项导航、12 项原图文件、23 项公开来源与 Home 集成。新增旧收藏字段迁移与重启、原图地址过滤、缓存地址直下/失效重找、保存完成前不报成功、未匹配不保存且可重试，以及关闭脚本 500ms 有界等测试。测试执行真实 ArkTS 转译方法，SDK、DOM 与 ArkUI 边界为模拟。顶部关闭按钮的 finish 回归专门模拟“登录子窗口已登录、主文档仍是旧 guest”：刷新主文档完成前不得触发关闭，完成后必须读到 signedIn；再模拟 Home.onClose 重复 dismiss，确认全链路不发布旧 guest 状态。
+
+最终 `node tools/build.mjs` 退出码 0，`BUILD SUCCESSFUL in 4 s 581 ms`，ArkTS、HAP 打包及 PackingCheck 通过。保留最低 API12 与隔离高版本接口兼容性提示、原有异常/弃用提示和未配置签名警告。
+
+Node v24.14.1 以真实原图 UA、无 Cookie/Referer/Authorization，对 3 个可见公开原图 URL 各一次正常请求，均 HTTP200。最初 Accept 为 image/*；第三张另以原生完整 Accept 列表复核，HTTP、字节与 SHA256 均一致。此为桌面公开网络证据，不是设备 NetworkKit 验收：
+
+| 公开原图 | HTTP / 响应 MIME | 实际格式 | 原始字节数 |
+| --- | --- | --- | ---: |
+| [202607/22/y9SB313phbeAJJ9.jpg](https://a-ho-img.dtstatic.com/uploads/blog/202607/22/y9SB313phbeAJJ9.jpg) | 200 / image/jpeg | JPEG | 1,459,814 |
+| [202207/21/20220721091331_b3236.jpeg](https://a-ho-img.dtstatic.com/uploads/blog/202207/21/20220721091331_b3236.jpeg) | 200 / image/jpeg | JPEG | 1,122,968 |
+| [202507/03/gVS2XzXphQLJZA6.jpeg](https://a-ho-img.dtstatic.com/uploads/blog/202507/03/gVS2XzXphQLJZA6.jpeg) | 200 / image/jpeg | PNG | 1,809,923 |
+
+第三张 PNG 的 SHA256 为 a5649a8869a012a102fad1671bc8417231f62691510fa3f5c7ecf63dd48d6b11，原生下载器使用魔数确定 .png，不改 URL、不转码。新增对应故障注入回归验证保存字节不变。
+
+交付 unsigned HAP；请使用原有签名覆盖安装，不卸载、不清数据。需要设备复核：新旧收藏各下载一张原图并导出、失败重试与重启后再次下载；官网登录后关闭页面、手动刷新、返回前台及重启的账号状态；四页首击切换、深浅主题、键盘、安全区和内容穿过浮栏。没有实际账户和新包设备运行结论。
+
+## 2.1.1 导航修订（2026-11-25，历史）
 
 2.1.0 用户报告：导航未沉浸、位置偏高，点击“我的”后再点“发现”才显示“我的”。编译产物证实导出 builder 捕获首次参数对象，后续原生页签与 Home 页面状态脱节。
 

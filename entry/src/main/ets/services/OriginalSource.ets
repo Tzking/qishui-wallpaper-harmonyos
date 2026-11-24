@@ -1,0 +1,233 @@
+import { Wallpaper } from '../models/Wallpaper';
+import { SiteCatalog } from './SiteCatalog';
+
+export interface OriginalBridge {
+  evaluate(script: string): Promise<string>;
+  navigate(url: string): void;
+}
+
+export class OriginalSourceResult {
+  url: string = '';
+  matched: boolean = false;
+}
+
+// Uses the same rendered public cards and detail viewer a visitor can operate.
+// It never derives a full image by removing CDN resize parameters.
+export class OriginalSource {
+  private generation: number = 0;
+
+  cancel(): void { this.generation++; }
+
+  static inspectScript(thumbnail: string): string {
+    return `(() => {
+      // qishui-original: inspect
+      const result = { url: '', matched: false };
+      const done = () => JSON.stringify(result);
+      if (location.protocol !== 'https:' || !/^(www\\.)?qishuibizhi\\.com$/.test(location.hostname)) return done();
+      const dialog = document.querySelector('dialog.detail-modal[open]');
+      if (!dialog) return done();
+      const target = ${JSON.stringify(thumbnail)};
+      const identity = value => {
+        try {
+          const u = new URL(value, location.href);
+          if (u.protocol !== 'https:') return '';
+          // Compare only known image transforms; retain query image identities.
+          for (const [key, val] of Array.from(u.searchParams.entries())) {
+            if ((/^(?:w|h|width|height|q|quality|dpr|resize)$/i.test(key) && /^\\d+(?:[.x]\\d+)?$/.test(val)) ||
+              (/^(?:format|fm)$/i.test(key) && /^(?:jpe?g|png|webp|avif|heic)$/i.test(val)) ||
+              (key === 'x-oss-process' && val.startsWith('image/'))) u.searchParams.delete(key);
+          }
+          // The official viewer publicly falls back between these two Huaban CDN hosts.
+          if (u.hostname === 'gd-hbimg.huaban.com') u.hostname = 'hbimg.huabanimg.com';
+          u.hash = '';
+          return u.href;
+        }
+        catch (_) { return ''; }
+      };
+      const full = dialog.querySelector('.detail-image img.detail-progressive-full');
+      const thumb = dialog.querySelector('.detail-image img.detail-progressive-thumb');
+      const expected = identity(target);
+      const positionNode = dialog.querySelector('.detail-position');
+      const position = String(positionNode && positionNode.textContent || '').trim().match(/^(\\d+)\\s*\\/\\s*(\\d+)$/);
+      const strip = Array.from(dialog.querySelectorAll('.detail-thumbnail img'));
+      const indexed = position && Number(position[2]) === strip.length && Number(position[1]) > 0 &&
+        Number(position[1]) <= strip.length ? strip[Number(position[1]) - 1] : null;
+      const selected = dialog.querySelector('.detail-thumbnail[aria-current="true"] img');
+      const current = selected || indexed;
+      result.matched = Boolean(expected && (current ? identity(current.currentSrc || current.src) === expected :
+        [full, thumb].some(image => image && identity(image.currentSrc || image.src) === expected)));
+      if (!result.matched || !full || !full.complete || !full.naturalWidth || !full.naturalHeight) return done();
+      const style = getComputedStyle(full);
+      if (style.display === 'none' || style.visibility === 'hidden' || full.hidden || !full.getClientRects().length) return done();
+      const meta = dialog.querySelector('.detail-meta');
+      const size = String(meta && meta.textContent || '').match(/(\\d{2,6})\\s*[×xX*]\\s*(\\d{2,6})/);
+      if (!size || Number(size[1]) !== full.naturalWidth || Number(size[2]) !== full.naturalHeight) return done();
+      try {
+        const u = new URL(full.currentSrc || full.src, location.href);
+        if (u.protocol !== 'https:' || u.username || u.password || u.port && u.port !== '443') return done();
+        if (/(?:[?&])(?:token|ticket|signature|credential|authorization|x-amz-[^=]*|x-oss-signature)=/i.test(u.search)) return done();
+        result.url = u.href;
+      } catch (_) {}
+      return done();
+    })()`;
+  }
+
+  static openScript(thumbnail: string): string {
+    return `(() => {
+      // qishui-original: open
+      if (location.protocol !== 'https:' || !/^(www\\.)?qishuibizhi\\.com$/.test(location.hostname)) return false;
+      const target = ${JSON.stringify(thumbnail)};
+      const identity = value => {
+        try {
+          const u = new URL(value, location.href);
+          if (u.protocol !== 'https:') return '';
+          // Compare only known image transforms; retain query image identities.
+          for (const [key, val] of Array.from(u.searchParams.entries())) {
+            if ((/^(?:w|h|width|height|q|quality|dpr|resize)$/i.test(key) && /^\\d+(?:[.x]\\d+)?$/.test(val)) ||
+              (/^(?:format|fm)$/i.test(key) && /^(?:jpe?g|png|webp|avif|heic)$/i.test(val)) ||
+              (key === 'x-oss-process' && val.startsWith('image/'))) u.searchParams.delete(key);
+          }
+          // The official viewer publicly falls back between these two Huaban CDN hosts.
+          if (u.hostname === 'gd-hbimg.huaban.com') u.hostname = 'hbimg.huabanimg.com';
+          u.hash = '';
+          return u.href;
+        }
+        catch (_) { return ''; }
+      };
+      const expected = identity(target);
+      if (!expected) return false;
+      const cards = Array.from(document.querySelectorAll('.wallpaper-card'));
+      const card = cards.find(node => {
+        const image = node.querySelector('img');
+        return image && identity(image.currentSrc || image.src) === expected;
+      });
+      const button = card && card.querySelector('.card-image-button');
+      if (!button || button.disabled || !button.getClientRects().length) return false;
+      button.click();
+      return true;
+    })()`;
+  }
+
+  static actionScript(thumbnail: string): string {
+    return `(() => {
+      // qishui-original: download
+      const inspection = JSON.parse(${OriginalSource.inspectScript(thumbnail)});
+      if (!inspection.matched) return 'unmatched';
+      const dialog = document.querySelector('dialog.detail-modal[open]');
+      const ready = Array.from(dialog.querySelectorAll('.detail-save-options button')).find(node =>
+        node.textContent.trim() === '下载文件' && !node.disabled && node.getClientRects().length);
+      if (ready) { ready.click(); return 'started'; }
+      const button = Array.from(dialog.querySelectorAll('.detail-actions button')).find(node =>
+        node.textContent.trim() === '下载壁纸' && !node.disabled && node.getClientRects().length);
+      if (button) { button.click(); return 'preparing'; }
+      return 'action';
+    })()`;
+  }
+
+  private async evaluate(control: OriginalBridge, script: string): Promise<string> {
+    let timer: number = -1;
+    try {
+      return await Promise.race<string>([control.evaluate(script), new Promise<string>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('网页响应超时，请重试')), 1800);
+      })]);
+    } finally { if (timer !== -1) { clearTimeout(timer); } }
+  }
+
+  private decode(text: string): OriginalSourceResult {
+    try {
+      let value: string = text;
+      if (value.startsWith('"')) { value = JSON.parse(value) as string; }
+      const result = JSON.parse(value) as OriginalSourceResult;
+      if (typeof result.matched !== 'boolean' || typeof result.url !== 'string') { return new OriginalSourceResult(); }
+      return result;
+    } catch (_) { return new OriginalSourceResult(); }
+  }
+
+  private async pause(): Promise<void> {
+    return new Promise<void>((resolve) => { setTimeout(resolve, 200); });
+  }
+
+  async resolve(control: OriginalBridge, item: Wallpaper,
+    onProgress: (message: string) => void): Promise<OriginalSourceResult> {
+    const generation = ++this.generation;
+    const deadline = Date.now() + 24000;
+    const active = (): boolean => generation === this.generation && Date.now() < deadline;
+    onProgress('正在定位原图…');
+    let result = this.decode(await this.evaluate(control, OriginalSource.inspectScript(item.thumbnail)));
+    if (generation !== this.generation) { throw new Error('已取消原图查找'); }
+    if (result.url) { return result; }
+    await this.evaluate(control, SiteCatalog.closeCardScript());
+    if (generation !== this.generation) { throw new Error('已取消原图查找'); }
+    let opened = await this.evaluate(control, OriginalSource.openScript(item.thumbnail)) === 'true';
+    if (generation !== this.generation) { throw new Error('已取消原图查找'); }
+    let openedAt: number = opened ? Date.now() : 0;
+    let searched: boolean = false;
+    let categoryReady = opened;
+    if (!opened) {
+      if (!/^https:\/\/(?:www\.)?qishuibizhi\.com(?:\/|$)/i.test(item.url)) { throw new Error('壁纸来源地址无效'); }
+      control.navigate(item.url);
+    }
+    let pages: number = 0;
+    let nextPageAt: number = Date.now() + 1600;
+    while (active()) {
+      if (!opened) {
+        if (!categoryReady) {
+          const category = ['手机壁纸', '电脑壁纸', '头像'].includes(item.category) ? item.category : '手机壁纸';
+          categoryReady = await this.evaluate(control, SiteCatalog.categoryScript(category)) === 'true';
+          if (generation !== this.generation) { throw new Error('已取消原图查找'); }
+        }
+        opened = await this.evaluate(control, OriginalSource.openScript(item.thumbnail)) === 'true';
+        if (generation !== this.generation) { throw new Error('已取消原图查找'); }
+        if (opened) { openedAt = Date.now(); }
+        if (!opened && !searched && pages >= 3 && item.title.trim().length > 1) {
+          // This route is emitted by the site's public search form (word, max 100).
+          control.navigate(`https://qishuibizhi.com/search?word=${encodeURIComponent(item.title.trim().slice(0, 100))}`);
+          searched = true;
+          categoryReady = true;
+          pages = 0;
+          nextPageAt = Date.now() + 1800;
+        }
+        if (!opened && categoryReady && Date.now() >= nextPageAt && pages < 10) {
+          onProgress('正在找回收藏的原图…');
+          await this.evaluate(control, SiteCatalog.loadMoreScript());
+          pages++;
+          nextPageAt = Date.now() + 1600;
+        }
+      } else {
+        result = this.decode(await this.evaluate(control, OriginalSource.inspectScript(item.thumbnail)));
+        if (generation !== this.generation) { throw new Error('已取消原图查找'); }
+        if (result.url) { return result; }
+        if (result.matched) {
+          onProgress('正在确认原图分辨率…');
+          if (Date.now() - openedAt >= 6000) { return result; }
+        }
+      }
+      await this.pause();
+    }
+    if (generation !== this.generation) { throw new Error('已取消原图查找'); }
+    return result;
+  }
+
+  async restoreCatalog(control: OriginalBridge, category: string): Promise<void> {
+    // Restore the requested category after a favorite search before collection resumes.
+    await this.evaluate(control, SiteCatalog.closeCardScript()).catch(() => '');
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      const ready = await this.evaluate(control, SiteCatalog.categoryScript(category)).catch(() => '');
+      if (ready === 'true') { return; }
+      await this.pause();
+    }
+  }
+
+  async requestWebsiteDownload(control: OriginalBridge, item: Wallpaper): Promise<boolean> {
+    const generation = this.generation;
+    for (let attempt = 0; attempt < 12 && generation === this.generation; attempt++) {
+      const value = (await this.evaluate(control, OriginalSource.actionScript(item.thumbnail))).replace(/^"|"$/g, '');
+      if (generation !== this.generation) { return false; }
+      if (value === 'started') { return true; }
+      if (value === 'unmatched' || value === 'action') { return false; }
+      await this.pause();
+    }
+    return false;
+  }
+}

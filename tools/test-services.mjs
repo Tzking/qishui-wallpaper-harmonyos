@@ -178,6 +178,55 @@ test('cache deduplicates before the 500-item cap, preserves order and filters un
   assert.ok(result.every(item => item.url.startsWith('https://qishuibizhi.com/')));
 });
 
+test('legacy favorites without originalUrl keep their records and default the new field after restart', async () => {
+  const f = fixture();
+  const original = wallpaper(f.Wallpaper, 'legacy-original', '旧版本地收藏 🌈');
+  const legacy = plain(original);
+  delete legacy.originalUrl;
+  injectText(f.mock, 'qishui_v2_favorites', JSON.stringify([legacy]));
+  const restored = await f.restart().loadFavorites(f.context);
+  assert.equal(restored.length, 1);
+  assert.deepEqual(plain(restored[0]), { ...legacy, originalUrl: '' });
+  await f.PreferencesStore.saveFavorites(f.context, restored);
+  assert.deepEqual(plain(await f.restart().loadFavorites(f.context)), plain(restored));
+});
+
+test('original media URLs survive save/load/restart only when HTTPS, query-free and without fragment or userinfo', async () => {
+  const f = fixture();
+  const urls = [
+    'https://cdn.example.com/originals/wallpaper-4k.jpg',
+    'https://cdn.example.com:443/originals/wallpaper-8k.png',
+    'https://cdn.example.com/originals/wallpaper.jpg?ticket=temporary-secret',
+    'https://cdn.example.com/originals/wallpaper.jpg#fragment',
+    'https://user:password@cdn.example.com/originals/wallpaper.jpg',
+    'https://user@cdn.example.com/originals/wallpaper.jpg',
+    'http://cdn.example.com/originals/wallpaper.jpg',
+    'file:///originals/wallpaper.jpg',
+    'javascript:alert(1)'
+  ];
+  const input = urls.map((url, index) => {
+    const item = wallpaper(f.Wallpaper, `original-policy-${index}`);
+    item.originalUrl = url;
+    return item;
+  });
+  for (const [save, load] of [
+    ['saveFavorites', 'loadFavorites'], ['saveCachedWallpapers', 'loadCachedWallpapers']
+  ]) {
+    await f.PreferencesStore[save](f.context, input);
+    const immediate = await f.PreferencesStore[load](f.context);
+    const restarted = await f.restart()[load](f.context);
+    assert.equal(restarted.length, input.length, 'invalid original URLs must not discard a valid wallpaper record');
+    assert.deepEqual(plain(restarted), plain(immediate));
+    assert.deepEqual(restarted.map(item => item.originalUrl), [urls[0], urls[1], ...urls.slice(2).map(() => '')]);
+    assert.deepEqual(restarted.map(item => item.id), input.map(item => item.id));
+  }
+  const persisted = Array.from(f.mock.committed.values()).flatMap(bank => Array.from(bank.values()))
+    .filter(value => typeof value === 'string').join('');
+  for (const rejected of urls.slice(2)) {
+    assert.ok(!persisted.includes(rejected), `Rejected original URL was written to Preferences: ${rejected}`);
+  }
+});
+
 test('Chinese favorites span many chunks, round-trip after restart, and are not capped at 500', async () => {
   const f = fixture();
   const items = Array.from({ length: 530 }, (_, i) => wallpaper(f.Wallpaper, i, '中文山川壁纸'.repeat(20)));

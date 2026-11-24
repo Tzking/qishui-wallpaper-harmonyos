@@ -1,4 +1,14 @@
-# 2.1.1 数据与服务设计
+# 2.2.0 数据与服务设计
+
+## 2.2.0 原图与会话协调
+
+[OriginalSource](../entry/src/main/ets/services/OriginalSource.ets) 通过官网正常卡片、频道、分页及公开标题搜索定位资源。检查详情当前 aria-current 缩略图（或完整片条的位置索引），全图已完成并可见、自然尺寸与标注一致才读取 currentSrc。身份比较仅归一已知图片变换和已观察的 Huaban 回退主机；不会把处理后的比较键当下载 URL。完整原图 URL 原样传给下载器，不移除图片参数推测原图；包含签名或凭据参数的资源走官方按钮流程。generation 与有界脚本执行丢弃取消后的迟到结果，整体定位预算 24 秒，单次脚本额外限时 1.8 秒。
+
+[OriginalFileDownload](../entry/src/main/ets/services/OriginalFileDownload.ets) 匿名 requestInStream，最多 64MiB、90 秒总截止、10 秒连接和 20 秒读取超时，不读取浏览器凭据。验证最终 HTTP200、完整长度、受支持的图片 MIME 与魔数，普通栅格格式根据魔数命名，兼容实际 CDN JPEG 头错标 PNG，AVIF/HEIC/HEIF 验证 ftyp 品牌与 MIME。最多暂存 64 字节头，不解码巨大原图；短写补齐，先写 .part，完成原子改名，异常清理且释放并发锁。
+
+Wallpaper 新增 originalUrl，旧记录默认为空。已确认 URL 仅在无查询、片段和 userinfo 的公开 HTTPS 形式下持久化，减少临时参数落盘；当前可见原图的合法公开查询仍原样用于本次文件下载。旧收藏、失效地址从官网恢复并严格核对同一图片，不会因找不到而删除收藏。收藏写入失败回滚 UI，原图元数据更新等待正在进行的收藏操作，避免失败回滚与另一个保存交叉。
+
+Home 原图准备与目录采集、账号手动刷新互斥，完成后恢复原频道。WebPortal.refreshAccount(true) 实际重载并等新文档，dismiss 等待弹窗与账号同步；Home.closePortal 等待 dismiss 后才隐藏和导航，附带关闭脚本限时 500ms。unknown 保留已有 signedIn 并注明待确认，显式新文档访客可以正常替换旧状态。
 
 ## 运行结构
 
@@ -32,7 +42,7 @@ Home 保留唯一 `@State NavigationShellOptions`，模型使用 `@Observed`。�
 
 ## 账号会话与原生状态桥接设计
 
-“我的”提供原生账号面板与登录、注册、重置密码、刷新状态入口。`PortalControl.openAccount()` 在现有主控制器打开官网 `/account/login?tab=1`，关闭旧子窗口；注册与重置密码进入官网真实路由。`refreshAccount(): Promise<AccountProfile>` 与 `WebPortal.onAccountChanged(profile)` 桥接 `unknown/guest/signedIn`、昵称、头像和实际 `profileUrl`。管理账号跟随观察到的官网个人主页链接。
+“我的”提供原生账号面板与登录、注册、重置密码、刷新状态入口。`PortalControl.openAccount()` 在现有主控制器打开官网 `/account/login?tab=1`，关闭旧子窗口；注册与重置密码进入官网真实路由。`refreshAccount(reload?: boolean): Promise<AccountProfile>` 与 `WebPortal.onAccountChanged(profile)` 桥接 `unknown/guest/signedIn`、昵称、头像和实际 `profileUrl`。管理账号跟随观察到的官网个人主页链接。
 
 [SiteAccount](../entry/src/main/ets/services/SiteAccount.ets) 只读同源可见 DOM。官网公开 [header bundle](https://qishuibizhi.com/_next/static/chunks/2smt-r6ln9c_4.js) 的 `account.user` 分支渲染 `a.header-account.header-account-avatar`，`title=user.name`，`aria-label=name + ' 的个人主页'`；访客渲染显式登录链接。检测同时要求可见、同源链接、精确名称标记、无矛盾访客标记；缺失标记保持未知。profileUrl 与原生头像仅接受官网 HTTPS、无 userinfo、默认/443 端口；站外头像退回原生人像图标。
 
@@ -64,7 +74,7 @@ Home 保留唯一 `@State NavigationShellOptions`，模型使用 `@Observed`。�
 
 `models/Wallpaper.ets` 导出：
 
-- `Wallpaper`：`id`、`title`、`thumbnail`、`url`、`category`；`width`、`height` 为站点标注尺寸，缺失时回退图片尺寸。`url` 是公开详情或实际来源页，不是授权原图地址。
+- `Wallpaper`：`id`、`title`、`thumbnail`、`url`、`originalUrl`、`category`；`width`、`height` 为站点标注尺寸，缺失时回退图片尺寸。`url` 是公开详情或实际来源页，不是授权原图地址。
 - `AppSettings`：默认 `accentColor = '#087F8C'`、`themeMode = 'system'`、`adaptiveGrid = true`、`gridColumns = 2`、`compactMode = false`。`gridColumns` 保留手动选择；默认由自适应模式计算实际列数。
 
 详情页明确把尺寸标为“站点标注”；预览图片来自缩略图，保存预览不会生成或替代授权原图。
@@ -86,11 +96,11 @@ static async saveCachedWallpapers(context: common.UIAbilityContext, items: Wallp
 
 加载失败、JSON 损坏或根类型错误时返回默认设置/空数组。非法壁纸项跳过。设置只接受 `#RRGGBB`、`system/light/dark`、合法整数列数和 boolean；服务接受 1–4 列，当前设置页提供 1–3 列。标题、ID、类别有长度上限；网址限制为站点 HTTPS，缩略图限制 HTTPS；尺寸必须有限且为正。按 ID 去重，缺失 ID 时按 URL 去重。
 
-缓存最多 500 条，收藏没有 500 条限制；单份数据约 4 Mi 码元上限，超限抛错。保存失败通过 Promise 拒绝传回调用方。原生收藏操作采用立即更新界面的方式，持久化失败会显示提示。
+缓存最多 500 条，收藏没有 500 条限制；单份数据约 4 Mi 码元上限，超限抛错。保存失败通过 Promise 拒绝传回调用方。原生收藏操作采用立即更新界面的方式，持久化失败会恢复原状态并显示提示。
 
 ## 下载与文件
 
-`PublicImageLoader` 自 2.0.1 起统一通过 NetworkKit 匿名获取公开缩略图。2.0.2 引入真实应用 UA 修复，2.1.0 保留策略并更新标识为 `User-Agent: QishuiWallpaper/2.1.0 (HarmonyOS; public-thumbnail)`；不添加 Referer、Cookie 或 Authorization，保留 URL 的公开图片变换参数和原主机，不解析或绕过挑战页面。检查 HTTP 200、5 MiB 响应上限、JPEG/PNG/WebP/GIF 文件头与 5000 万源像素上限；HTTP 567 等非 200 响应不缓存，结束时释放 HTTP 资源。任务并发最多 3、排队最多 24，压缩字节 LRU 最多 8 MiB 且 48 项；不缓存共享 PixelMap。每个消费者最多解码 1024×1024 RGBA 且保持宽高比，必须释放自己的 PixelMap。
+`PublicImageLoader` 自 2.0.1 起统一通过 NetworkKit 匿名获取公开缩略图。2.0.2 引入真实应用 UA 修复，2.2.0 保留策略并更新标识为 `User-Agent: QishuiWallpaper/2.2.0 (HarmonyOS; public-thumbnail)`；不添加 Referer、Cookie 或 Authorization，保留 URL 的公开图片变换参数和原主机，不解析或绕过挑战页面。检查 HTTP 200、5 MiB 响应上限、JPEG/PNG/WebP/GIF 文件头与 5000 万源像素上限；HTTP 567 等非 200 响应不缓存，结束时释放 HTTP 资源。任务并发最多 3、排队最多 24，压缩字节 LRU 最多 8 MiB 且 48 项；不缓存共享 PixelMap。每个消费者最多解码 1024×1024 RGBA 且保持宽高比，必须释放自己的 PixelMap。
 
 UA 选择依据来自设备公开目录缓存中的实际失败 URL：4 张 hbimg 图片在匿名、原 URL 与 Accept 不变时，精确默认 UA `libcurl-agent/1.0` 均返回 HTTP 567 / TencentEdgeOne / text/html（7351 或 7352 字节）；应用 UA 均返回 HTTP 200 / WebP（依次 51858、46048、36418、56600 字节）。dtstatic 对照在两种 UA 下均为 HTTP 200 / JPEG（46511 字节）。这是一组公开缩略图的可复现网络对照，不能推断所有图片永久可用或 2.0.2 真机已经验证通过。
 
@@ -103,6 +113,9 @@ UA 选择依据来自设备公开目录缓存中的实际失败 URL：4 张 hbim
 `WebPortal` 的 WebDownloadDelegate 保留网站实际下载流程；下载临时文件同样先用 `.part`，完成后改名。`DownloadStore` 扫描应用私有壁纸目录、排除临时文件、按修改时间排序，使用 DocumentViewPicker 和文件复制导出。只申请 INTERNET 权限，不申请全盘文件访问。
 
 ## 回归验证
+
+2.2.0 的最终集成回归、构建、真实公开网络对照和设备验收边界见 [验证记录](VALIDATION.md)。原图下载使用实际 ArkTS 服务转译、HTTP/文件系统故障注入；DOM 定位在 vm 执行真实生成脚本，Home 测试调用实际方法，SDK/DOM/ArkUI 边界仍属模拟。源码、Git 历史 bundle 与 unsigned HAP 从 v2.2.0 交付。
+
 
 2.1.0 最终集成构建于 2026-11-25 成功退出（`BUILD SUCCESSFUL in 5 s 243 ms`）；四个测试脚本合计 **40/40 通过**：11 项持久化、6 项数据源、11 项图片服务、12 项账号桥接。2.1.0 尚未完成真机验收，历史 2.0.1 截图不能当作新版材质、布局、图片与账号状态的验收证据。交付 unsigned HAP，用户应使用原有签名覆盖安装，不卸载、不清数据。
 

@@ -101,6 +101,9 @@ export class PreferencesStore {
       normalized.category = typeof item.category === 'string' ? item.category.slice(0, 128) : '';
       normalized.thumbnail = typeof item.thumbnail === 'string' && /^https:\/\//i.test(item.thumbnail) &&
         item.thumbnail.length <= 4096 ? item.thumbnail : '';
+      // Old favorites remain valid; only public, query-free media locations persist.
+      normalized.originalUrl = typeof item.originalUrl === 'string' && item.originalUrl.length <= 4096 &&
+        /^https:\/\/[a-z0-9.-]+(?::443)?\/[^?#]*$/i.test(item.originalUrl) ? item.originalUrl : '';
       normalized.width = PreferencesStore.dimension(item.width);
       normalized.height = PreferencesStore.dimension(item.height);
       const identity = normalized.id.length > 0 ? `id:${normalized.id}` : `url:${normalized.url}`;

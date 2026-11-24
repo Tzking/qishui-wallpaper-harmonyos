@@ -4,6 +4,8 @@ export class Wallpaper {
   thumbnail: string = '';
   // Canonical HTTPS detail-page URL on qishuibizhi.com, not a media ticket.
   url: string = '';
+  // Exact publicly rendered full-size URL, retained only when it contains no query credentials.
+  originalUrl: string = '';
   category: string = '';
   width: number = 0;
   height: number = 0;

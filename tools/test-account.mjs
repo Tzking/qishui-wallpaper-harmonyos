@@ -137,7 +137,11 @@ function harness(results) {
       const result = results[Math.min(reads++, results.length - 1)];
       return typeof result === 'function' ? result() : Promise.resolve(JSON.stringify(result));
     },
-    refresh: () => h.events.push('main-refresh')
+    refresh: () => {
+      h.events.push('main-refresh');
+      // Browser pageEnd after the replacement document has loaded.
+      setTimeout(() => { h.accountLoading = false; }, 0);
+    }
   };
   h.onAccountChanged = profile => h.events.push(profile.status);
   h.onClose = () => h.events.push('close');
@@ -182,6 +186,53 @@ test('closing waits for account refresh and has bounded completion for stalled J
   assert.deepEqual(h.events, ['unknown', 'close']);
 });
 
+test('finish preserves popup login until main reload completes and Home dismiss still reads signed in', async () => {
+  const { h } = harness([guest]);
+  let mainLoaded = false;
+  let mainReads = 0;
+  let notifyRefresh;
+  const refreshStarted = new Promise(resolve => { notifyRefresh = resolve; });
+  h.popupOpen = true;
+  h.popupController = {
+    getUrl: () => `${origin}/`,
+    runJavaScript: async () => {
+      h.events.push('popup-read');
+      return JSON.stringify(signed);
+    }
+  };
+  h.controller.runJavaScript = async () => {
+    mainReads++;
+    h.events.push('main-read');
+    return JSON.stringify(mainLoaded ? signed : guest);
+  };
+  h.controller.refresh = () => {
+    h.events.push('main-refresh');
+    notifyRefresh();
+  };
+  let homeDismiss;
+  h.onClose = () => {
+    h.events.push('close');
+    // Mirrors Home.closePortal: it awaits dismiss before changing the URL.
+    homeDismiss = h.dismiss();
+  };
+  const finishing = h.finish();
+  await refreshStarted;
+  assert.equal(mainReads, 0, 'the old guest main document must not be inspected');
+  assert.equal(h.events.includes('close'), false, 'onClose must wait for main reload');
+  assert.ok(h.events.indexOf('popup-read') < h.events.indexOf('main-refresh'));
+  assert.equal(h.accountLoading, true);
+  mainLoaded = true;
+  h.accountLoading = false; // Browser pageEnd for the new authenticated document.
+  await finishing;
+  await homeDismiss;
+  assert.ok(h.events.indexOf('main-refresh') < h.events.indexOf('main-read'));
+  assert.ok(h.events.indexOf('main-read') < h.events.indexOf('close'));
+  assert.ok(mainReads >= 2, 'Home dismiss must also inspect the reloaded main document');
+  assert.equal(h.events.includes('guest'), false);
+  assert.equal(h.events.at(-1), 'signedIn');
+  assert.equal(h.closing, false);
+});
+
 test('an old popup close cannot dismiss a replacement popup while account refresh is pending', async () => {
   const { h } = harness([signed]);
   let release;
@@ -203,6 +254,48 @@ test('an old popup close cannot dismiss a replacement popup while account refres
   assert.equal(h.popupOpen, true);
   assert.equal(h.popupController, replacement);
   assert.deepEqual(h.events, []);
+});
+
+test('manual account refresh waits for a replacement document instead of rereading stale guest DOM', async () => {
+  const { h, reads } = harness([signed]);
+  let completeLoad;
+  h.controller.refresh = () => {
+    h.events.push('main-refresh');
+    completeLoad = () => { h.accountLoading = false; };
+  };
+  const task = h.reloadAccount();
+  assert.equal(reads(), 0);
+  assert.equal((await h.refreshAccount()).status, 'unknown');
+  assert.equal(reads(), 0, 'loading DOM must never publish a guest result');
+  assert.deepEqual(h.events, ['main-refresh']);
+  completeLoad();
+  assert.equal((await task).status, 'signedIn');
+  assert.equal(reads(), 1);
+  assert.deepEqual(h.events, ['main-refresh', 'signedIn']);
+});
+
+test('a reload abandoned for another window never publishes the old document account', async () => {
+  const { h, reads } = harness([signed]);
+  h.controller.refresh = () => h.events.push('main-refresh');
+  const task = h.reloadAccount();
+  h.popupOpen = true;
+  h.popupController = { getUrl: () => `${origin}/`, runJavaScript: async () => JSON.stringify(signed) };
+  assert.equal((await task).status, 'unknown');
+  assert.equal(reads(), 0);
+  assert.deepEqual(h.events, ['main-refresh']);
+});
+
+test('dismiss reads the active account before allowing Home to navigate away', async () => {
+  let resolveRead;
+  const { h } = harness([() => new Promise(resolve => { resolveRead = resolve; })]);
+  let dismissed = false;
+  const task = h.dismiss().then(() => { dismissed = true; });
+  await Promise.resolve();
+  assert.equal(dismissed, false);
+  resolveRead(JSON.stringify(signed));
+  await task;
+  assert.equal(dismissed, true);
+  assert.deepEqual(h.events, ['signedIn']);
 });
 
 test('closing popup reads its account before refreshing the existing main session', async () => {
