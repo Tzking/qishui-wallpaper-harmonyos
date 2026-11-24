@@ -1,6 +1,6 @@
 # 第二版验证记录
 
-日期：2026-11-24（Asia/Hong_Kong）。当前版本：2.0.1 / versionCode 2000001；包名：`com.qishui.wallpaper`。包含原 2.0.0 验证记录及本次增量验证。
+日期：2026-11-24（Asia/Hong_Kong）。当前待交付版本：2.0.2 / versionCode 2000002；包名：`com.qishui.wallpaper`。设备当前安装的是用户自行签装的 2.0.1 / 2000001。本文保留 2.0.0、2.0.1 历史验证，并单独记录 2.0.2 的证据与待验收项。
 
 ## 构建
 
@@ -70,11 +70,37 @@ node tools/test-services.mjs
 
 公开图片补充实测：新匿名 Edge 首页样本 8 张 JPEG 均加载；其中前 4 张匿名普通 GET 均为 HTTP 200 / image/jpeg；同一 4 张添加 `Referer: https://qishuibizhi.com/` 后均为 HTTP 403 / text/html。此结果说明不应盲目添加 Referer，不能据此断言旧版真机缺图根因就是 Referer。旧版 WaterFlow 直接 ForEach 载入至多 500 张远程图且没有失败状态，是本次确认并修正的资源与可观测性风险。
 
+## 2.0.2 增量验证：27/27 回归通过
+
+实际执行同一命令 `node --test tools/test-services.mjs tools/test-wallpaper-data-source.mjs tools/test-public-images.mjs`，27/27 通过。现有图片服务测试新增真实应用 UA 断言，以及 HTTP 567 响应不缓存、HTTP 请求资源释放场景；没有将模拟 SDK 测试当成真机网络验证。本次构建日志已核对：ArkTS 编译、资源编译、HAP 打包与 PackingCheck 均通过，Hvigor 返回 `BUILD SUCCESSFUL`，退出码 0；保留 API 异常处理提示、旧版 `ImagePacker.packing` 弃用提示和未配置签名警告。
+
+### 设备 2.0.1 的截图和布局证据
+
+用户已自行签装 2.0.1，HDC 确认 versionCode 为 2000001。设备解锁后截图 `screenshots/qishui-201-images.jpeg` 显示部分图片正常、部分显示失败，真实错误码为 **HTTP 567**，不是 5567。此前黑屏观察不能作为解锁后实际页面或崩溃的结论。
+
+UITest 记录屏幕为 1280×2832，根 Stack 原 bounds 为 `[0,136][1280,2734]`。ArkUI 自动安全区与手动安全区 padding 重复，使内容与导航位置偏高。2.0.2 根 Stack 使用 `expandSafeArea` 扩展 SYSTEM / CUTOUT 全边，保留手动安全区 padding；导航高度 70→54vp、底部间距 `safeBottom + 12`→`safeBottom + 5`、内容底部预留 94→68vp。导航采用 `COMPONENT_THIN`、85% 不透明度主题背景、细亮边和柔影，均为 API 12 可用组合；没有实现或宣称 HarmonyOS 6 专属原生光感 API。以上为代码修订及诊断依据，新布局尚未真机验收。
+
+### 设备公开缓存中失败图片的匿名复测
+
+从 debug sandbox 只复制公开目录缓存，选取其中 4 张 hbimg 失败图片；匿名请求保留原 URL 与相同 Accept，仅改变 User-Agent：
+
+| 样本 | 默认 UA `libcurl-agent/1.0` | 应用 UA `QishuiWallpaper/2.0.2 (HarmonyOS; public-thumbnail)` |
+| --- | --- | --- |
+| hbimg 1 | HTTP 567 / TencentEdgeOne / text/html，7351 或 7352 字节 | HTTP 200 / WebP，51858 字节 |
+| hbimg 2 | HTTP 567 / TencentEdgeOne / text/html，7351 或 7352 字节 | HTTP 200 / WebP，46048 字节 |
+| hbimg 3 | HTTP 567 / TencentEdgeOne / text/html，7351 或 7352 字节 | HTTP 200 / WebP，36418 字节 |
+| hbimg 4 | HTTP 567 / TencentEdgeOne / text/html，7351 或 7352 字节 | HTTP 200 / WebP，56600 字节 |
+| dtstatic 对照 | HTTP 200 / JPEG，46511 字节 | HTTP 200 / JPEG，46511 字节 |
+
+这组复测支持为公开缩略图使用诚实应用 UA；不保证所有 CDN、时段或设备始终可用。源码只添加该真实应用 UA，没有 Cookie、Referer、Authorization，没有替换 host 或解析、绕过挑战；非 200 或非图片响应仍按失败处理。
+
+公开 OpenHarmony 5.0 release tag 的 [HTTP 常量实现](https://raw.githubusercontent.com/openharmony/communication_netstack/OpenHarmony-5.0.0-Release/frameworks/js/napi/http/constant/src/constant.cpp) 定义默认 UA，[HTTP 执行实现](https://raw.githubusercontent.com/openharmony/communication_netstack/OpenHarmony-5.0.0-Release/frameworks/js/napi/http/http_exec/src/http_exec.cpp) 展示其使用路径。这是公开 OpenHarmony 源码参考，不证明该闭源手机系统采用相同 build，也不能单独证明设备实际发出的 UA；上表是指定 UA 的独立匿名复测。
+
 ## 无线设备观察与验收边界
 
-用户后续自行签装了 2.0.0。此次连接 `<test-device>`，核对已安装版本为 2.0.0 / 2000000，并启动既有应用观察、截图与读取相关日志。初始截图可见旧版深色背景底部的白色手势区。后续截图为黑屏，不能据此判定应用崩溃；相关图片错误过滤日志没有给出明确根因。
+历史观察曾确认设备上的 2.0.0 / 2000000 及旧版深色界面白色手势区；本轮确认用户已升级至 2.0.1 / 2000001，并在解锁后取得上述图片与布局证据。
 
-遵照用户要求，此次未执行签名、安装、卸载或清除设备数据。交付的 2.0.1 为未签名 HAP，尚未部署到设备；不能把编译/模拟测试描述为新悬浮导航、图片显示或沉浸效果已经真机通过。需用户使用原有签名身份签装后继续验收。
+本轮没有签名、安装、卸载或清除设备数据。临时 `aa attach` 已 detach，3 条 fport 已移除；没有读取 Cookie 或账户存储。交付的 2.0.2 HAP 未签名，尚未安装到真机，需用户以原有签名身份覆盖安装。新导航、沉浸效果和图片显示仍待该版本设备验收，不能从构建成功、Node 回归或匿名网络复测推断已经真机通过。
 
 ## 签名后的设备验收清单
 

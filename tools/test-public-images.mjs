@@ -25,7 +25,7 @@ function fixture() {
           state.maxActive = Math.max(state.maxActive, state.active);
           try {
             if (state.mode === 'wait') await new Promise((resolve, reject) => { state.gates.push(resolve); rejectRequest = reject; });
-            return { responseCode: state.mode === '403' ? 403 : 200, result: state.mode === 'html' ? new TextEncoder().encode('<html>not image</html>').buffer : jpeg(state.mode === 'large' ? 5 * 1024 * 1024 + 1 : state.mode === 'medium' ? 3 * 1024 * 1024 : 32) };
+            return { responseCode: ['403', '567'].includes(state.mode) ? Number(state.mode) : 200, result: state.mode === 'html' ? new TextEncoder().encode('<html>not image</html>').buffer : jpeg(state.mode === 'large' ? 5 * 1024 * 1024 + 1 : state.mode === 'medium' ? 3 * 1024 * 1024 : 32) };
           } finally { state.active--; }
         },
         destroy() { assert.equal(destroyed, false, 'HTTP client destroyed twice'); destroyed = true; state.destroyed++; rejectRequest?.(new Error('cancelled')); }
@@ -110,7 +110,8 @@ test('public GET has bounded response, no referer/cookies/auth and compressed-by
   assert.equal(state.requests.length, 1);
   const { options } = state.requests[0];
   assert.equal(options.maxLimit, 5 * 1024 * 1024);
-  assert.deepEqual(Object.keys(options.header), ['Accept']);
+  assert.deepEqual(Object.keys(options.header), ['Accept', 'User-Agent']);
+  assert.equal(options.header['User-Agent'], 'QishuiWallpaper/2.0.2 (HarmonyOS; public-thumbnail)');
   assert.equal(options.usingCache, false);
   assert.equal(state.destroyed, 1);
   loader.forget(address(1));
@@ -118,11 +119,11 @@ test('public GET has bounded response, no referer/cookies/auth and compressed-by
   assert.equal(state.requests.length, 2);
 });
 
-test('HTTP403, 200HTML and oversized bytes fail explicitly and are not cached', async () => {
-  for (const mode of ['403', 'html', 'large']) {
+test('HTTP403/567, 200HTML and oversized bytes fail explicitly and are not cached', async () => {
+  for (const mode of ['403', '567', 'html', 'large']) {
     const { state, PublicImageLoader: loader } = fixture();
     state.mode = mode;
-    await assert.rejects(loader.bytes(address(1)), mode === '403' ? /HTTP 403/ : mode === 'html' ? /格式/ : /5MB/);
+    await assert.rejects(loader.bytes(address(1)), ['403', '567'].includes(mode) ? new RegExp(`HTTP ${mode}`) : mode === 'html' ? /格式/ : /5MB/);
     state.mode = 'ok';
     await loader.bytes(address(1));
     assert.equal(state.requests.length, 2);

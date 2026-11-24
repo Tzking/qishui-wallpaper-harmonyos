@@ -563,11 +563,11 @@ struct Index {
   }
   @Builder
   private NavigationItem(index: number, label: string, icon: Resource) {
-    Column({ space: 5 }) {
-      SymbolGlyph(icon).fontSize(22).fontColor([this.tab === index ? this.accentInk() : this.secondary()])
-      Text(label).fontSize(11).fontWeight(this.tab === index ? FontWeight.Bold : FontWeight.Normal)
+    Column({ space: 2 }) {
+      SymbolGlyph(icon).fontSize(20).fontColor([this.tab === index ? this.accentInk() : this.secondary()])
+      Text(label).fontSize(10).fontWeight(this.tab === index ? FontWeight.Bold : FontWeight.Normal)
         .fontColor(this.tab === index ? this.accentInk() : this.secondary())
-    }.layoutWeight(1).height(58).justifyContent(FlexAlign.Center).borderRadius(29)
+    }.layoutWeight(1).height(46).justifyContent(FlexAlign.Center).borderRadius(23)
       .backgroundColor(this.tab === index ? this.settings.accentColor : Color.Transparent).accessibilityText(label)
       .onClick(() => { this.tab = index; this.keyword = ''; this.filter = '全部'; if (index === 2) { this.reloadDownloads(); } })
   }
@@ -589,19 +589,19 @@ struct Index {
           if (this.tab === 0 || this.tab === 1) { this.CollectionPage() }
           else if (this.tab === 2) { this.DownloadPage() }
           else { this.SettingsPage() }
-        }.width('100%').height('100%').padding({ bottom: this.keyboardShown ? 12 : this.safeBottom + 94 })
+        }.width('100%').height('100%').padding({ bottom: this.keyboardShown ? 12 : this.safeBottom + 68 })
         if (!this.keyboardShown) {
           Row({ space: 4 }) {
             this.NavigationItem(0, '发现', $r('sys.symbol.square_grid_2x2'))
             this.NavigationItem(1, '收藏', $r('sys.symbol.heart'))
             this.NavigationItem(2, '下载', $r('sys.symbol.arrow_down_circle'))
             this.NavigationItem(3, '我的', $r('sys.symbol.person'))
-          }.padding(6).width('92%').constraintSize({ maxWidth: 480 }).borderRadius(36)
-            .backgroundColor(this.dark() ? '#E61C2026' : '#E6FFFFFF')
-            .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: this.dark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
-            .border({ width: 0.5, color: this.dark() ? '#22FFFFFF' : '#A6FFFFFF' })
-            .shadow({ radius: 24, color: this.dark() ? '#66000000' : '#180C2438', offsetY: 8 })
-            .margin({ bottom: this.safeBottom + 12 })
+          }.padding(4).width('92%').constraintSize({ maxWidth: 480 }).borderRadius(27)
+            .backgroundColor(this.dark() ? '#D91C2026' : '#D9FFFFFF')
+            .backgroundBlurStyle(BlurStyle.COMPONENT_THIN, { colorMode: this.dark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
+            .border({ width: 0.5, color: this.dark() ? '#30FFFFFF' : '#B3FFFFFF' })
+            .shadow({ radius: 16, color: this.dark() ? '#44000000' : '#120C2438', offsetY: 4 })
+            .margin({ bottom: this.safeBottom + 5 })
         }
       }.width('100%').height('100%').padding({ top: this.safeTop, left: this.safeLeft, right: this.safeRight })
         .backgroundColor(this.pageBackground())
@@ -619,6 +619,8 @@ struct Index {
           .backgroundColor(this.pageBackground())
       }
     }.width('100%').height('100%').backgroundColor(this.pageBackground())
+      .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT],
+        [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
       .onAreaChange((_oldArea: Area, area: Area) => { this.viewportWidth = Number(area.width); })
   }
 }

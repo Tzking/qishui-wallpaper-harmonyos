@@ -1,6 +1,13 @@
-# 汽水壁纸 · HarmonyOS 2.0.1
+# 汽水壁纸 · HarmonyOS 2.0.2
 
 基于 https://qishuibizhi.com/ 的 HarmonyOS Stage 应用，使用 ArkTS / ArkUI / ArkWeb。第二版将发现、瀑布流卡片、详情、本地收藏、下载管理和个性化设置放在 HAP 内由 ArkUI 实现；网站服务负责内容来源、账号与原图授权。
+
+## 2.0.2 修订
+
+- 修正根 Stack 的安全区处理：通过 `expandSafeArea` 扩展至 SYSTEM / CUTOUT 全边，保留手动安全区 padding，解决 ArkUI 自动避让与手动 padding 叠加导致内容和导航偏高的问题。
+- 悬浮导航高度由 70 调为 54vp，底部间距由 `safeBottom + 12` 调为 `safeBottom + 5`，内容底部预留由 94 调为 68vp；采用 `COMPONENT_THIN` 模糊、85% 不透明度主题背景、细亮边和柔和阴影。这些为 API 12 可用效果，没有使用或宣称 HarmonyOS 6 专属原生光感 API。
+- 公开缩略图请求显式使用真实应用标识 `User-Agent: QishuiWallpaper/2.0.2 (HarmonyOS; public-thumbnail)`。从设备公开目录缓存选取的 4 张失败 hbimg 图片，在 URL 和 Accept 不变的匿名复测中，默认 `libcurl-agent/1.0` 均返回 HTTP 567，应用 UA 均返回 HTTP 200 / WebP；dtstatic 对照两种 UA 均为 HTTP 200 / JPEG。没有添加 Cookie、Referer 或 Authorization，没有替换主机或处理挑战页面。
+- 27/27 Node 回归通过；增加真实应用 UA 断言及 HTTP 567 不缓存、资源释放场景。2.0.2 构建进程已成功退出；新导航和图片效果尚未安装到真机验收。
 
 ## 2.0.1 修订
 
@@ -47,7 +54,7 @@
 
 最低兼容与目标配置为 **HarmonyOS 5.0.0 / API 12**。本次编译环境是 **HarmonyOS 26.0.1 Beta1 / Hvigor 6.26.20**。旧版 SDK、不同设备上的运行兼容性尚未全面实测。
 
-**本次交付的 2.0.1 HAP 未签名，签名与安装由用户完成。** 已通过无线调试连接设备 `<test-device>`，确认设备上已有用户安装的 2.0.0，并观察到旧版深色界面的白色手势区。没有安装、卸载或清除设备数据；2.0.1 的图片显示、浮动导航和沉浸效果仍待用户签装后验收。工程不包含开发者证书、私钥或设备签名信息。
+**本次交付的 2.0.2 HAP 未签名，用户需使用原有签名身份覆盖安装。** 用户已自行签装 2.0.1，HDC 确认其 versionCode 为 2000001。解锁后的截图 `screenshots/qishui-201-images.jpeg` 显示部分图片正常、部分报 HTTP 567；UITest 观察到 1280×2832 屏幕的根 Stack bounds 为 `[0,136][1280,2734]`，用于定位安全区重复避让。2.0.2 尚未真机安装，不能把构建和 Node 回归结果视为新导航、沉浸效果或图片显示的设备验收通过。本轮调试未安装、卸载或清除数据；临时 `aa attach` 已 detach，3 条 fport 已移除。只从 debug sandbox 复制公开目录缓存，没有读取 Cookie 或账户存储。工程不包含开发者证书、私钥或设备签名信息。
 
 ## 构建与测试（Windows）
 
@@ -77,12 +84,12 @@ entry/build/default/outputs/default/entry-default-unsigned.hap
 
 ## Git 版本与交付
 
-工作目录已初始化 Git，第一版保存在 `v1.0.0` 标签及基线提交 `59cdebf`，第二版位于 `feat/native-v2` 分支，原版与本次修订分别标记 `v2.0.0`、`v2.0.1`。签名材料、研究缓存、编译输出和交付包不进入版本控制。
+工作目录已初始化 Git，第一版保存在 `v1.0.0` 标签及基线提交 `59cdebf`，第二版位于 `feat/native-v2` 分支，版本依次标记为 `v2.0.0`、`v2.0.1`、`v2.0.2`。签名材料、研究缓存、编译输出和交付包不进入版本控制。
 
-交付目录 `dist` 包含第二版源码 ZIP、未签名 HAP，以及可选的 Git 历史 bundle。源码 ZIP 不含 `.git`；需要完整提交历史时可从 bundle 克隆：
+2.0.2 交付目录 `dist` 包含源码 ZIP `qishui-harmonyos-2.0.2-source.zip`、未签名 HAP，以及 Git 历史 bundle `qishui-harmonyos-2.0.2-history.bundle`。源码 ZIP 不含 `.git`，需要完整提交历史时可从 bundle 克隆：
 
 ```powershell
-git clone -b feat/native-v2 dist/qishui-harmonyos-2.0.1-history.bundle qishui-harmonyos
+git clone -b feat/native-v2 dist/qishui-harmonyos-2.0.2-history.bundle qishui-harmonyos
 ```
 
 ## 主要目录
