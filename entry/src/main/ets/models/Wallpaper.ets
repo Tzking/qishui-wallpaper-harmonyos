@@ -12,7 +12,7 @@ export class Wallpaper {
 }
 
 export class AppSettings {
-  accentColor: string = '#087F8C';
+  accentColor: string = '#0A59F7';
   themeMode: string = 'system';
   gridColumns: number = 2;
   adaptiveGrid: boolean = true;

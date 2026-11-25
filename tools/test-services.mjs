@@ -111,6 +111,7 @@ function injectText(mock, name, text) {
 
 test('empty storage and storage read errors return usable defaults', async () => {
   const f = fixture();
+  assert.equal((await f.PreferencesStore.loadSettings(f.context)).accentColor, '#0A59F7');
   assert.deepEqual(plain(await f.PreferencesStore.loadSettings(f.context)), plain(new f.AppSettings()));
   assert.deepEqual(await f.PreferencesStore.loadFavorites(f.context), []);
   assert.deepEqual(await f.PreferencesStore.loadCachedWallpapers(f.context), []);

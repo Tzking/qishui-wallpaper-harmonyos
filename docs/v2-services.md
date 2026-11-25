@@ -1,4 +1,8 @@
-# 2.2.1 数据与服务设计
+# 2.2.2 数据与服务设计
+
+## 2.2.2 外观与图片尺寸叠层
+
+默认强调色 #0A59F7（鸿蒙蓝）用于 AppSettings、导航模型与 WebPortal 的初始值，颜色输入示例及首个预设一致；PreferencesStore 保留已有合法配色。Home.ResolutionBadge 在卡片与详情 Stack 中复用，使用现有有限正宽高显示尺寸；未知尺寸隐藏。标签单行限制宽度、半透明深底白字并允许点击穿透，卡片收藏按钮置于右上方。普通与紧凑卡片一致，尺寸从下方文案移至图上，不改动图片字节或原图定位。
 
 ## 2.2.1 官网搜索与导航几何
 
@@ -83,9 +87,9 @@ Home 保留唯一 `@State NavigationShellOptions`，模型使用 `@Observed`。�
 `models/Wallpaper.ets` 导出：
 
 - `Wallpaper`：`id`、`title`、`thumbnail`、`url`、`originalUrl`、`category`；`width`、`height` 为站点标注尺寸，缺失时回退图片尺寸。`url` 是公开详情或实际来源页，不是授权原图地址。
-- `AppSettings`：默认 `accentColor = '#087F8C'`、`themeMode = 'system'`、`adaptiveGrid = true`、`gridColumns = 2`、`compactMode = false`。`gridColumns` 保留手动选择；默认由自适应模式计算实际列数。
+- `AppSettings`：默认 `accentColor = '#0A59F7'`、`themeMode = 'system'`、`adaptiveGrid = true`、`gridColumns = 2`、`compactMode = false`。`gridColumns` 保留手动选择；默认由自适应模式计算实际列数。
 
-详情页明确把尺寸标为“站点标注”；预览图片来自缩略图，保存预览不会生成或替代授权原图。
+卡片及详情图上叠加已有尺寸元数据；预览图片来自缩略图，保存预览不会生成或替代授权原图，尺寸标签不会写入文件。
 
 ## 原生 Preferences
 
@@ -108,7 +112,7 @@ static async saveCachedWallpapers(context: common.UIAbilityContext, items: Wallp
 
 ## 下载与文件
 
-`PublicImageLoader` 自 2.0.1 起统一通过 NetworkKit 匿名获取公开缩略图。2.0.2 引入真实应用 UA 修复，2.2.1 保留策略并更新标识为 `User-Agent: QishuiWallpaper/2.2.1 (HarmonyOS; public-thumbnail)`；不添加 Referer、Cookie 或 Authorization，保留 URL 的公开图片变换参数和原主机，不解析或绕过挑战页面。检查 HTTP 200、5 MiB 响应上限、JPEG/PNG/WebP/GIF 文件头与 5000 万源像素上限；HTTP 567 等非 200 响应不缓存，结束时释放 HTTP 资源。任务并发最多 3、排队最多 24，压缩字节 LRU 最多 8 MiB 且 48 项；不缓存共享 PixelMap。每个消费者最多解码 1024×1024 RGBA 且保持宽高比，必须释放自己的 PixelMap。
+`PublicImageLoader` 自 2.0.1 起统一通过 NetworkKit 匿名获取公开缩略图。2.0.2 引入真实应用 UA 修复，2.2.2 保留策略并更新标识为 `User-Agent: QishuiWallpaper/2.2.2 (HarmonyOS; public-thumbnail)`；不添加 Referer、Cookie 或 Authorization，保留 URL 的公开图片变换参数和原主机，不解析或绕过挑战页面。检查 HTTP 200、5 MiB 响应上限、JPEG/PNG/WebP/GIF 文件头与 5000 万源像素上限；HTTP 567 等非 200 响应不缓存，结束时释放 HTTP 资源。任务并发最多 3、排队最多 24，压缩字节 LRU 最多 8 MiB 且 48 项；不缓存共享 PixelMap。每个消费者最多解码 1024×1024 RGBA 且保持宽高比，必须释放自己的 PixelMap。
 
 UA 选择依据来自设备公开目录缓存中的实际失败 URL：4 张 hbimg 图片在匿名、原 URL 与 Accept 不变时，精确默认 UA `libcurl-agent/1.0` 均返回 HTTP 567 / TencentEdgeOne / text/html（7351 或 7352 字节）；应用 UA 均返回 HTTP 200 / WebP（依次 51858、46048、36418、56600 字节）。dtstatic 对照在两种 UA 下均为 HTTP 200 / JPEG（46511 字节）。这是一组公开缩略图的可复现网络对照，不能推断所有图片永久可用或 2.0.2 真机已经验证通过。
 

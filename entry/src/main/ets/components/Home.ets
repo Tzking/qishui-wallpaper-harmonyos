@@ -74,7 +74,7 @@ export struct Home {
   @State private accountUncertain: boolean = false;
   private portalClosing: boolean = false;
   private originalSource: OriginalSource = new OriginalSource();
-  @State private colorInput: string = '#087F8C';
+  @State private colorInput: string = '#0A59F7';
   @State @Watch('syncNavigationOptions') private viewportWidth: number = 390;
   @State private navigationOptions: NavigationShellOptions = new NavigationShellOptions();
   @State private filePreview: string = '';
@@ -599,6 +599,16 @@ export struct Home {
     }.width('100%').padding(32).layoutWeight(1).justifyContent(FlexAlign.Center)
   }
   @Builder
+  private ResolutionBadge(item: Wallpaper) {
+    if (Number.isFinite(item.width) && Number.isFinite(item.height) && item.width > 0 && item.height > 0) {
+      Text(`${item.width} × ${item.height}`).fontSize(11).fontWeight(FontWeight.Medium).fontColor('#FFFFFF')
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 }).backgroundColor('#99000000').borderRadius(8)
+        .constraintSize({ maxWidth: '80%' }).margin(10).align(Alignment.BottomStart)
+        .hitTestBehavior(HitTestMode.None).accessibilityText(`图片尺寸 ${item.width} × ${item.height}`)
+    }
+  }
+  @Builder
   private WallpaperCard(item: Wallpaper) {
     Column({ space: 9 }) {
       Stack({ alignContent: Alignment.BottomEnd }) {
@@ -608,10 +618,11 @@ export struct Home {
           .width('100%').aspectRatio(item.width > 0 && item.height > 0 ?
             Math.max(0.5, Math.min(2.4, item.width / item.height)) : 0.8)
           .borderRadius(22).clip(true).accessibilityText(`${item.title}，查看壁纸详情`)
+        this.ResolutionBadge(item)
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph(this.favorite(item) ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
             .fontSize(19).fontColor([this.favorite(item) ? '#E84C66' : '#FFFFFF'])
-        }.width(44).height(44).backgroundColor('#66000000').margin(8)
+        }.width(44).height(44).backgroundColor('#66000000').margin(8).align(Alignment.TopEnd)
           .accessibilityText(this.favorite(item) ? '取消收藏' : '收藏壁纸')
           .enabled(!this.favoriteBusy).onClick(() => this.toggleFavorite(item))
       }
@@ -619,7 +630,7 @@ export struct Home {
         Column({ space: 6 }) {
           Text(item.title || '未命名壁纸').fontSize(14).fontWeight(FontWeight.Medium)
             .fontColor(this.foreground()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-          Text(item.category || (item.width > 0 ? `${item.width} × ${item.height}` : '汽水精选'))
+          Text(item.category || '汽水精选')
             .fontSize(11).fontColor(this.secondary()).width('100%')
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 4, right: 4, bottom: 4 })
           .onClick(() => { this.selected = item; this.detailOpen = true; })
@@ -844,18 +855,18 @@ export struct Home {
           Divider().color(this.line())
           Text('强调色').fontSize(16).fontColor(this.foreground()).width('100%')
           Row() {
-            ForEach(['#087F8C', '#3867D6', '#7954CB', '#C34069', '#A65C14', '#417541'], (color: string) => {
+            ForEach(['#0A59F7', '#087F8C', '#7954CB', '#C34069', '#A65C14', '#417541'], (color: string) => {
               Button({ type: ButtonType.Circle }) {
                 if (this.settings.accentColor.toUpperCase() === color.toUpperCase()) {
                   SymbolGlyph($r('sys.symbol.checkmark')).fontSize(18).fontColor([this.accentInk()])
                 }
-              }.width(40).height(40).backgroundColor(color).accessibilityText(`强调色 ${color}`)
+              }.width(40).height(40).backgroundColor(color).accessibilityText(color === '#0A59F7' ? '鸿蒙蓝' : `强调色 ${color}`)
                 .onClick(() => this.applyColor(color))
               if (color !== '#417541') { Blank() }
             })
           }.width('100%')
           Row({ space: 10 }) {
-            TextInput({ text: this.colorInput, placeholder: '#087F8C' }).layoutWeight(1).height(44)
+            TextInput({ text: this.colorInput, placeholder: '#0A59F7' }).layoutWeight(1).height(44)
               .fontColor(this.foreground()).backgroundColor(this.pageBackground()).maxLength(7)
               .onChange((value: string) => { this.colorInput = value; })
             Button('应用').height(44).backgroundColor(this.settings.accentColor).fontColor(this.accentInk())
@@ -900,7 +911,7 @@ export struct Home {
         this.ServiceRow('意见反馈', '告诉我们你的想法', 'https://qishuibizhi.com/feedback')
         Text('本地收藏与外观设置保存在本机。账号、原图权限及云端数据由汽水网站提供。')
           .fontSize(12).fontColor(this.secondary()).lineHeight(20).width('100%').padding({ top: 16, bottom: 12 })
-        Text('汽水壁纸 · 2.2.1').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
+        Text('汽水壁纸 · 2.2.2').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
       }.padding({ left: 20, right: 20, bottom: this.scrollBottomInset() }).width('100%')
     }.scrollBar(BarState.Off).width('100%').height('100%')
   }
@@ -914,15 +925,16 @@ export struct Home {
           .backgroundColor(this.surface()).fontColor(this.favorite(this.selected) ? this.settings.accentColor : this.foreground())
           .enabled(!this.favoriteBusy).onClick(() => this.toggleFavorite(this.selected))
       }.padding({ top: 8 }).width('100%')
-      PublicThumbnail({ url: this.selected.thumbnail, fit: ImageFit.Contain, decodeWidth: 1024, decodeHeight: 1024,
-        placeholderColor: this.surface(), labelColor: this.secondary() }).width('100%').layoutWeight(1)
-        .borderRadius(28).clip(true)
+      Stack({ alignContent: Alignment.BottomStart }) {
+        PublicThumbnail({ url: this.selected.thumbnail, fit: ImageFit.Contain, decodeWidth: 1024, decodeHeight: 1024,
+          placeholderColor: this.surface(), labelColor: this.secondary() }).width('100%').height('100%')
+        this.ResolutionBadge(this.selected)
+      }.width('100%').layoutWeight(1).borderRadius(28).clip(true)
       Column({ space: 14 }) {
         Column({ space: 8 }) {
           Text(this.selected.title || '未命名壁纸').fontSize(22).fontWeight(FontWeight.Bold)
             .fontColor(this.foreground()).maxLines(2).width('100%')
-          Text(`${this.selected.category || '汽水壁纸'}${this.selected.width > 0 ?
-            ` · 站点标注 ${this.selected.width} × ${this.selected.height}` : ''}`)
+          Text(this.selected.category || '汽水壁纸')
             .fontSize(12).fontColor(this.secondary())
         }.alignItems(HorizontalAlign.Start).width('100%')
         Row({ space: 10 }) {

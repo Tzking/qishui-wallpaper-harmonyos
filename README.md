@@ -1,8 +1,15 @@
-# 汽水壁纸 · HarmonyOS 2.2.1
+# 汽水壁纸 · HarmonyOS 2.2.2
 
 基于 https://qishuibizhi.com/ 的 HarmonyOS Stage 应用，使用 ArkTS / ArkUI / ArkWeb。第二版将发现、瀑布流卡片、详情、本地收藏、下载管理和个性化设置放在 HAP 内由 ArkUI 实现；网站服务负责内容来源、账号与原图授权。
 
-## 2.2.1 导航上移与官网搜索
+## 2.2.2 鸿蒙蓝与图上分辨率
+
+- 默认强调色改为鸿蒙蓝 **#0A59F7**，同步普通/系统材质导航、网站服务默认色、颜色输入示例和首个预设。已有保存配色不强制覆盖，可在设置选择第一项鸿蒙蓝。
+- 发现、搜索与收藏卡片在预览图左下角叠加分辨率，普通/紧凑模式共用；详情大图同样显示。标签使用白字与半透明深色底，未知或无效尺寸隐藏，较窄空间单行省略，并允许点击穿透。收藏按钮移到右上角避免遮挡。
+- 分辨率来自已有 width/height 元数据，优先站点标注，缺失时沿用原有图片尺寸回退；没有将 CDN 缩略图尺寸推定为原图尺寸。尺寸标签属于界面叠层，保存预览和原图文件均不加入水印。
+- **120/120 回归通过**，ArkTS、HAP 打包与 PackingCheck 通过；2.2.2 视觉和触摸效果待签名安装后验收。
+
+## 2.2.1 导航上移与官网搜索（历史）
 
 - 高版本系统材质导航与 API12 回退导航统一上移 **15vp**，底边距由 safeBottom + 5 调至 safeBottom + 20；保留 54vp 高度，滚动末端留白同步增加，末项可完整滚到导航上方。
 - 发现页接入官网公开搜索，支持搜索按钮与键盘提交、清空/返回推荐、完整图片结果与分页。搜索覆盖官网图片结果，不再仅按已载入标题或当前手机/电脑频道过滤；收藏页保留本地即时文字与横竖屏筛选。
@@ -88,7 +95,7 @@
 
 最低兼容与目标配置为 **HarmonyOS 5.0.0 / API 12**。本次编译环境是 **HarmonyOS 26.0.1 Beta1 / Hvigor 6.26.20**。旧版 SDK、不同设备上的运行兼容性尚未全面实测。
 
-**2.2.1 HAP 为未签名产物，需用户使用原有签名身份覆盖安装；不要卸载或清除应用数据。** 既有包名、Preferences 存储名称和下载目录保持兼容。工程不包含开发者证书、私钥或设备签名信息；本轮没有安装、卸载或清除设备数据，历史截图与 UITest 不能替代新版本实机验收。
+**2.2.2 HAP 为未签名产物，需用户使用原有签名身份覆盖安装；不要卸载或清除应用数据。** 既有包名、Preferences 存储名称和下载目录保持兼容。工程不包含开发者证书、私钥或设备签名信息；本轮没有安装、卸载或清除设备数据，历史截图与 UITest 不能替代新版本实机验收。
 
 ## 构建与测试（Windows）
 
@@ -118,19 +125,19 @@ entry/build/default/outputs/default/entry-default-unsigned.hap
 
 ## Git 版本与交付
 
-工作目录已初始化 Git，第一版保存在 `v1.0.0` 标签及基线提交 `59cdebf`，第二版位于 `feat/native-v2` 分支，版本依次标记为 `v2.0.0`、`v2.0.1`、`v2.0.2`、`v2.1.0`、`v2.1.1`、`v2.2.0`、`v2.2.1`。签名材料、研究缓存、编译输出和交付包不进入版本控制。
+工作目录已初始化 Git，第一版保存在 `v1.0.0` 标签及基线提交 `59cdebf`，第二版位于 `feat/native-v2` 分支，版本依次标记为 `v2.0.0`、`v2.0.1`、`v2.0.2`、`v2.1.0`、`v2.1.1`、`v2.2.0`、`v2.2.1`、`v2.2.2`。签名材料、研究缓存、编译输出和交付包不进入版本控制。
 
-2.2.1 交付位于 `dist`：
+2.2.2 交付位于 `dist`：
 
-- `qishui-harmonyos-2.2.1-unsigned.hap`：未签名安装包。
-- `qishui-harmonyos-2.2.1-source.zip`：从 `v2.2.1` 导出的源码，不含 `.git` 或本机签名配置。
-- `qishui-harmonyos-2.2.1-history.bundle`：包括历史提交与发布标签的 Git bundle。
-- `SHA256SUMS-2.2.1.txt`：以上三个文件的 SHA-256 校验值。
+- `qishui-harmonyos-2.2.2-unsigned.hap`：未签名安装包。
+- `qishui-harmonyos-2.2.2-source.zip`：从 `v2.2.2` 导出的源码，不含 `.git` 或本机签名配置。
+- `qishui-harmonyos-2.2.2-history.bundle`：包括历史提交与发布标签的 Git bundle。
+- `SHA256SUMS-2.2.2.txt`：以上三个文件的 SHA-256 校验值。
 
 需要历史提交时可克隆：
 
 ```powershell
-git clone -b feat/native-v2 dist/qishui-harmonyos-2.2.1-history.bundle qishui-harmonyos
+git clone -b feat/native-v2 dist/qishui-harmonyos-2.2.2-history.bundle qishui-harmonyos
 ```
 
 ## 主要目录

@@ -26,7 +26,7 @@ export class PortalControl implements OriginalBridge {
 @Component
 export struct WebPortal {
   @Prop @Watch('updateUrl') url: string = HOME_URL;
-  @Prop accentColor: string = '#087F8C';
+  @Prop accentColor: string = '#0A59F7';
   @Prop dark: boolean = false;
   control: PortalControl = new PortalControl();
   onClose: () => void = () => {};
