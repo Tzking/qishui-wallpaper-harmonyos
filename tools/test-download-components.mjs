@@ -15,6 +15,29 @@ function component(name, endMarker, dependencies = {}) {
   return new Function(...Object.keys(dependencies), `${js}\nreturn ${name};`)(...Object.values(dependencies));
 }
 const record = path => ({ path, name: path, size: 10 });
+const managerSource = readFileSync(new URL('../entry/src/main/ets/components/DownloadManager.ets', import.meta.url), 'utf8');
+
+test('download content keeps the parent backdrop visible and reserves floating-tab clearance only in the list footer', () => {
+  const rootStyle = managerSource.slice(managerSource.lastIndexOf("    }.width('100%').height('100%')"));
+  assert.match(rootStyle, /\.backgroundColor\(Color\.Transparent\)/);
+  assert.doesNotMatch(rootStyle, /bottom:\s*this\.bottomInset/);
+  assert.match(managerSource, /\.padding\(\{ top: 8, bottom: this\.bottomInset \+ 12 \}\)/);
+});
+
+test('download actions have padded touchable capsules and theme-derived secondary fills', () => {
+  const actions = [...managerSource.matchAll(/Button\([^\n]+\)[\s\S]*?(?=\.onClick\()/g)];
+  assert.equal(actions.length, 6, 'export, edit/cancel, refresh, select all, delete and empty-state refresh');
+  for (const [action] of actions) {
+    assert.match(action, /\.height\(40\)/);
+    assert.match(action, /\.borderRadius\(20\)/);
+    assert.match(action, /\.padding\(\{ left: 16, right: 16 \}\)/);
+    if (!action.includes('this.deleting ?')) {
+      assert.match(action, /\.fontColor\(this\.accentColor\)\s*\.backgroundColor\(this\.accentWash\(\)\)/);
+    }
+  }
+  assert.match(managerSource, /private accentWash\(\): string \{ return `#\$\{this\.dark \? '26' : '14'\}\$\{this\.accentColor\.slice\(1\)\}`; \}/);
+  assert.match(managerSource, /\.backgroundColor\(this\.selected\.includes\(record\.path\) \? this\.accentWash\(\) :/);
+});
 
 function managerHarness(deleteRecords) {
   let dialog;

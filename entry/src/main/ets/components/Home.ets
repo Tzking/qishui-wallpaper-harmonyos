@@ -435,21 +435,27 @@ export struct Home {
     this.navigateCatalog();
     this.queueCollect(0, 1200);
   }
-  private submitSearch(): void {
-    if (this.tab === 1) { this.searchController.stopEditing(); return; }
+  private submitSearch(submittedText?: string): void {
+    if (this.tab === 1) {
+      if (submittedText !== undefined) { this.keyword = submittedText; }
+      this.searchController.stopEditing();
+      return;
+    }
     if (this.originalBusy || this.portalClosing) { this.toast('原图或网站正在处理中，请稍候'); return; }
-    const query = SiteSearch.normalize(this.keyword);
+    const query = SiteSearch.normalize(submittedText !== undefined ? submittedText : this.keyword);
+    if (!query) { this.toast('请输入关键词'); return; }
     this.keyword = query;
     this.searchController.stopEditing();
     this.resetCatalog(query);
   }
   private clearSearch(): void {
-    if (this.originalBusy) { return; }
+    if (this.originalBusy || this.portalClosing) { this.toast('原图或网站正在处理中，请稍候'); return; }
     this.keyword = '';
     if (this.tab === 0 && this.searchTerm) { this.resetCatalog(''); }
   }
   private chooseCategory(value: string): void {
-    if (this.originalBusy || this.portalClosing || (this.category === value && !this.searchTerm)) { return; }
+    if (this.originalBusy || this.portalClosing) { this.toast('原图或网站正在处理中，请稍候'); return; }
+    if (this.category === value && !this.searchTerm) { return; }
     this.category = value;
     this.keyword = '';
     this.searchController.stopEditing();
@@ -537,7 +543,8 @@ export struct Home {
     }
   }
   private refreshCatalog(): void {
-    if (this.originalBusy) { this.toast('原图准备中，请稍候刷新'); return; }
+    if (this.originalBusy || this.portalClosing) { this.toast('原图或网站正在处理中，请稍候'); return; }
+    this.toast('正在刷新壁纸…');
     this.catalogGeneration++;
     this.catalogLoading = true;
     this.catalogError = false;
@@ -550,7 +557,8 @@ export struct Home {
     } catch (_) { this.catalogLoading = false; this.catalogError = true; }
   }
   private loadMore(): void {
-    if (this.catalogLoading || this.originalBusy || !this.hasMore) { return; }
+    if (this.originalBusy || this.portalClosing) { this.toast('原图或网站正在处理中，请稍候'); return; }
+    if (this.catalogLoading || !this.hasMore) { return; }
     this.catalogLoading = true;
     this.catalogError = false;
     const generation = this.catalogGeneration;
@@ -611,6 +619,18 @@ export struct Home {
     Button({ type: ButtonType.Circle }) {
       SymbolGlyph(icon()).fontSize(21).fontColor([this.foreground()])
     }.width(44).height(44).backgroundColor(this.surface()).accessibilityText(label).onClick(action)
+  }
+  @Builder
+  private CatalogRefreshButton() {
+    Button({ type: ButtonType.Circle }) {
+      if (this.catalogLoading) {
+        LoadingProgress().width(22).height(22).color(this.settings.accentColor)
+          .hitTestBehavior(HitTestMode.None)
+      } else {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(21).fontColor([this.foreground()])
+      }
+    }.width(44).height(44).backgroundColor(this.surface()).accessibilityText('刷新壁纸')
+      .onClick(() => this.refreshCatalog())
   }
   @Builder
   private SectionTitle($$: SectionTitleContent) {
@@ -687,19 +707,19 @@ export struct Home {
             .backgroundColor(Color.Transparent).caretColor(this.settings.accentColor)
             .maxLength(100).enterKeyType(EnterKeyType.Search)
             .onChange((value: string) => { this.keyword = value; })
-            .onSubmit(() => this.submitSearch())
+            .onSubmit((_enterKey: EnterKeyType, event?: SubmitEvent) => this.submitSearch(event?.text))
           if (this.keyword.length > 0 || (this.tab === 0 && this.searchTerm.length > 0)) {
             Button({ type: ButtonType.Circle }) {
               SymbolGlyph($r('sys.symbol.xmark')).fontSize(12).fontColor([this.secondary()])
             }.width(36).height(36).backgroundColor(Color.Transparent).accessibilityText('清空搜索')
-              .enabled(!this.originalBusy).onClick(() => this.clearSearch())
+              .onClick(() => this.clearSearch())
           }
         }.layoutWeight(1).padding({ left: 16, right: 4 }).backgroundColor(this.surface()).borderRadius(23)
         if (this.tab === 0) {
           Button('搜索').height(44).fontSize(14).padding({ left: 16, right: 16 })
             .backgroundColor(this.settings.accentColor).fontColor(this.accentInk()).borderRadius(22)
-            .enabled(!this.originalBusy).onClick(() => this.submitSearch())
-          this.IconButton(() => $r('sys.symbol.arrow_clockwise'), '刷新壁纸', () => this.refreshCatalog())
+            .onClick(() => this.submitSearch())
+          this.CatalogRefreshButton()
         }
       }.width('100%')
       Row({ space: 8 }) {
@@ -708,7 +728,6 @@ export struct Home {
             .fontWeight((this.tab === 0 ? (this.searchTerm ? '' : this.category) : this.filter) === label ? FontWeight.Bold : FontWeight.Normal)
             .backgroundColor((this.tab === 0 ? (this.searchTerm ? '' : this.category) : this.filter) === label ? this.settings.accentColor : this.surface())
             .fontColor((this.tab === 0 ? (this.searchTerm ? '' : this.category) : this.filter) === label ? this.accentInk() : this.secondary())
-            .enabled(this.tab === 1 || !this.originalBusy)
             .onClick(() => { if (this.tab === 0) { this.chooseCategory(label); } else { this.filter = label; } })
         })
         Text(`${this.visibleItems().length} 张`).fontSize(12).fontColor(this.secondary())
@@ -718,7 +737,7 @@ export struct Home {
           Text(`全站搜索 · ${this.searchTerm}`).fontSize(12).fontColor(this.secondary()).layoutWeight(1)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           Button('返回推荐').fontSize(12).height(32).backgroundColor(Color.Transparent).fontColor(this.settings.accentColor)
-            .enabled(!this.originalBusy).onClick(() => this.clearSearch())
+            .onClick(() => this.clearSearch())
         }.width('100%')
       }
       if (this.tab === 0 && this.catalogError) {
@@ -840,7 +859,7 @@ export struct Home {
           Row({ space: 8 }) {
             ForEach(['system', 'light', 'dark'], (mode: string) => {
               Button(mode === 'system' ? '跟随系统' : (mode === 'light' ? '浅色' : '深色'))
-                .layoutWeight(1).height(42).fontSize(13)
+                .layoutWeight(1).height(42).fontSize(13).padding({ left: 4, right: 4 })
                 .backgroundColor(this.settings.themeMode === mode ? this.settings.accentColor : this.pageBackground())
                 .fontColor(this.settings.themeMode === mode ? this.accentInk() : this.foreground())
                 .onClick(() => { this.settings.themeMode = mode; this.persistSettings(); })
@@ -874,6 +893,7 @@ export struct Home {
             Row({ space: 8 }) {
               ForEach([0, 1, 2, 3], (count: number) => {
                 Button(count === 0 ? '自适应' : `${count} 列`).layoutWeight(1).height(40).fontSize(13)
+                  .padding({ left: 4, right: 4 })
                   .backgroundColor((this.settings.adaptiveGrid ? count === 0 : count === this.settings.gridColumns) ?
                     this.settings.accentColor : this.pageBackground())
                   .fontColor((this.settings.adaptiveGrid ? count === 0 : count === this.settings.gridColumns) ?
@@ -905,7 +925,7 @@ export struct Home {
         this.ServiceRow('意见反馈', '告诉我们你的想法', 'https://qishuibizhi.com/feedback')
         Text('本地收藏与外观设置保存在本机。账号、原图权限及云端数据由汽水网站提供。')
           .fontSize(12).fontColor(this.secondary()).lineHeight(20).width('100%').padding({ top: 16, bottom: 12 })
-        Text('汽水壁纸 · 2.2.5').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
+        Text('汽水壁纸 · 2.2.6').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
       }.padding({ left: 20, right: 20, bottom: this.scrollBottomInset() }).width('100%')
     }.scrollBar(BarState.Off).width('100%').height('100%')
   }

@@ -1,16 +1,26 @@
 # 第二版验证记录
 
-记录起始日期：2026-11-24（Asia/Hong_Kong）。当前开发版本：2.2.5 / versionCode 2002005；包名：`com.qishui.wallpaper`。当前设备仍为 2.2.4，下文旧版本段落保留当时的历史证据与待验收状态，不代表本轮状态。
+记录起始日期：2026-11-24（Asia/Hong_Kong）。当前开发版本：2.2.6 / versionCode 2002006；包名：`com.qishui.wallpaper`。当前设备已安装 2.2.5，下文旧版本段落保留当时的历史证据与待验收状态，不代表本轮状态。
 
-## 2.2.5 验证与待验收范围（2026-11-25）
+## 2.2.6 修订与验证范围（2026-11-25）
+
+版本元数据和两项网络 UA 及其测试断言已同步 **2.2.6 / 2002006**。下载页根 Column 改透明以沿用 Home 渐变；操作按钮采用 40vp 高、20vp 圆角和 accentWash 背景，底部留白放入 List 尾部 footer，不缩短整个 Column。Home 自适应和主题模式按钮内边距改为 4vp。搜索忙碌按钮移除 enabled 禁用，保留任务 guard 并立即 toast，不导航、不丢草稿；右侧刷新以 catalogLoading 显示 spinner 和即时“正在刷新”提示；空白搜索提示；键盘提交优先读取 API11 起提供的 SubmitEvent.text，再回退 keyword。
+
+最终完整 13 文件回归 **194/194 通过，0 失败、0 取消、0 跳过，3752.2332ms**。release 完整构建 **SUCCESSFUL，6.143s，launcher 退出码 0**，CompileArkTS、PackageHap 与 PackingCheck 通过。HAP 内 module.json 已验 `2.2.6 / 2002006 / debug=false`，`ets/modules.abc` 为 **303,480 字节**，未签名 HAP 为 **311,435 字节**，SHA-256 为 `92b2abf01ee110e9db65580867b7c2bf66e34020f49ce15b9bfcbf4ca86e99c7`。
+
+目前无 2.2.6 实机验收证据。下载沉浸背景、胶囊按钮和自适应/主题文字显示，以及正常空闲搜索命中或服务器结果仍待覆盖安装后验证；本轮未声称在设备复现正常搜索成功。
+
+当前设备已安装 2.2.5。最新“我的”实机截图确认实际头像显示、已登录、默认红 **#FF2442** 已迁移并显示；此证据仅覆盖这些显示状态。后台原图无切页、多选删除和高清手势仍待主 agent 实测，不从头像或配色截图推断通过。
+
+## 2.2.5 验证与待验收范围（2026-11-25，历史）
 
 版本元数据及 PublicImageLoader、OriginalFileDownload 的明确应用 UA 已更新为 2.2.5，对应 UA 测试断言同步。主 agent 在组件 SDK 编译兼容修复后统一执行完整 13 文件回归：**188/188 通过，0 失败、0 取消、0 跳过，4633.7857ms**。Node 测试执行真实去类型方法与脚本，SDK、DOM 和 ArkUI 边界使用模拟，不替代实机验证。
 
-最终 release 的 ArkTS、PackageHap 与 PackingCheck 均成功，完整构建 **SUCCESSFUL，15.948s**；随后增量构建复验 **SUCCESSFUL，3.312s，退出码 0**。HAP 内 module.json 已核查 `versionName=2.2.5 / versionCode=2002005 / debug=false`，`ets/modules.abc` 为 **301,348 字节**，未签名 HAP 为 **309,303 字节**，SHA-256 为 `3a43c2713dc91d065a1c52101f24a25022e9d0ea4f1167610108c0cb76821616`。本轮尚无 2.2.5 已签装实机验证证据，新交互仍需原签名覆盖安装后验收。
+最终 release 的 ArkTS、PackageHap 与 PackingCheck 均成功，完整构建 **SUCCESSFUL，15.948s**；随后增量构建复验 **SUCCESSFUL，3.312s，退出码 0**。HAP 内 module.json 已核查 `versionName=2.2.5 / versionCode=2002005 / debug=false`，`ets/modules.abc` 为 **301,348 字节**，未签名 HAP 为 **309,303 字节**，SHA-256 为 `3a43c2713dc91d065a1c52101f24a25022e9d0ea4f1167610108c0cb76821616`。2.2.5 现已签装，实际头像、已登录状态与默认红色迁移已获最新“我的”截图证据；后台下载、多选删除及高清手势仍待实测。
 
 ### 已知实机基础证据
 
-2.2.4 已在设备通过原生登录、重启会话保持、原图自动下载（下载列表由 6 条增至 7 条）和本地预览。这支持继续采用官网正常授权 Blob → WebDownloadDelegate → 本地文件的基础链路；不证明 2.2.5 的后台无切页、多选删除、高清手势、实际头像与默认红色迁移已通过设备验收。
+2.2.4 已在设备通过原生登录、重启会话保持、原图自动下载（下载列表由 6 条增至 7 条）和本地预览。这支持继续采用官网正常授权 Blob → WebDownloadDelegate → 本地文件的基础链路；不证明 2.2.5 的后台无切页、多选删除及高清手势已通过设备验收；实际头像与默认红色迁移已有另行截图证据。
 
 ### 2.2.5 设备验收口径
 

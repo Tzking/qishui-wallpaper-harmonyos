@@ -1,6 +1,12 @@
-# 2.2.5 数据与服务设计
+# 2.2.6 数据与服务设计
 
-## 2.2.5 当前设计与验收边界
+## 2.2.6 下载页与操作区修订
+
+DownloadManager 根 Column 使用透明背景，沿用 Home 渐变；操作按钮统一为 40vp 高、20vp 圆角的 accentWash 胶囊。底部避让留在 List 尾部 footer，不缩短整个 Column。Home 自适应及主题模式按钮内边距为 4vp；搜索忙碌按钮移除 enabled 禁用，保留 guard 并立即提示，不导航、不丢草稿；右侧刷新提供 catalogLoading spinner 和即时提示，空白搜索提示，IME 优先读取 API11 起提供的 SubmitEvent.text、回退 keyword。版本元数据及 PublicImageLoader、OriginalFileDownload 和两项 UA 测试断言同步 **2.2.6 / 2002006**。最终完整 13 文件回归 **194/194 通过，0 失败、0 取消、0 跳过**，release 的 CompileArkTS、PackageHap 与 PackingCheck 成功，产物已核验 `2.2.6 / 2002006 / debug=false`，详见 [验证记录](VALIDATION.md)。2.2.6 尚无实机验收证据，视觉与正常空闲搜索命中/服务器结果仍待签装验证。
+
+当前设备已安装 2.2.5，最新“我的”实机截图确认实际头像显示、已登录，以及默认红 **#FF2442** 已迁移并显示。后台下载、多选删除与高清手势仍待实测，不能由上述截图推断通过。
+
+## 2.2.5 设计与验收边界（历史）
 
 原图继续使用官网正常授权 Blob 链路，同一 ArkWeb 在原生页面后方完成定位、一次准备和下载，不以 preview 或旧 originalUrl 绕过授权。正常流程不展示 portal；无法准备、需登录/验证码、额度等异常返回原生提示与手动打开官网操作，不自动切页。只有真实 WebDownloadDelegate 成功且临时文件原子 rename 成功才发布完成状态；原图不重新编码。原生定位和页面恢复继续隔离过期任务。
 
@@ -10,7 +16,7 @@ SiteAccount 从官网公开 header img 读取用户实际头像；头像来源�
 
 默认强调色为汽水红 **#FF2442**，依据官网 384 × 384 [logo](https://qishuibizhi.com/logo.png) 的 RGB(255, 36, 66)。迁移旧默认蓝，保留自定义色和蓝色选项；设置模型、导航与 WebPortal 初始值保持一致。PublicImageLoader 和 OriginalFileDownload 的真实应用 UA 同步 2.2.5；release 必须 `debug=false`。
 
-当前设备仍为 2.2.4，原生登录、重启保持、原图自动下载使列表 6→7 及本地预览已实机通过。这些是基础链路证据，不是 2.2.5 新交互验收。组件 SDK 编译兼容修复后，主 agent 统一执行的完整 13 文件回归已 **188/188 通过，0 失败、0 取消、0 跳过**；release 的 ArkTS、PackageHap 与 PackingCheck 均成功，最终产物已核查 `2.2.5 / 2002005 / debug=false`，结果记录于 [验证记录](VALIDATION.md)。2.2.5 尚未签装实机验收。以下保留历史设计，冲突时以本节为准。
+2.2.4 的原生登录、重启保持、原图自动下载使列表 6→7 及本地预览已实机通过。这些是基础链路证据，不是 2.2.5 新交互验收。组件 SDK 编译兼容修复后，主 agent 统一执行的完整 13 文件回归已 **188/188 通过，0 失败、0 取消、0 跳过**；release 的 ArkTS、PackageHap 与 PackingCheck 均成功，最终产物已核查 `2.2.5 / 2002005 / debug=false`，结果记录于 [验证记录](VALIDATION.md)。2.2.5 现已签装，实际头像、已登录状态及默认红色迁移显示已获截图证据；后台下载、多选删除与高清手势仍待实测。以下保留历史设计，冲突时以本节为准。
 
 ## 2.2.4 行为与证据边界（历史）
 

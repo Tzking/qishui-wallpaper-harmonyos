@@ -115,6 +115,57 @@ test('submit trims and resets a query, dismisses keyboard, clears old result sta
   assert.equal(timers.size, 1); assert.equal(timers.get(home.timer).delay, 1200);
 });
 
+test('IME committed text takes priority over a lagging draft and missing events fall back to the draft', () => {
+  const { home } = harness();
+  home.keyword = 'lagging'; home.submitSearch('  中文完成  ');
+  assert.equal(home.searchTerm, '中文完成'); assert.equal(home.keyword, '中文完成');
+  home.keyword = 'fallback'; home.submitSearch(undefined);
+  assert.equal(home.searchTerm, 'fallback');
+  home.tab = 1; home.submitSearch('收藏完成');
+  assert.equal(home.keyword, '收藏完成'); assert.equal(home.searchTerm, 'fallback');
+});
+
+test('empty search gives feedback while preserving committed results and draft', () => {
+  for (const eventText of [undefined, '', '   ']) {
+    const { home, timers, routes } = harness();
+    home.keyword = eventText === undefined ? '   ' : 'lagging'; home.searchTerm = 'committed';
+    const draft = home.keyword, results = [wallpaper('retained')]; home.searchResults = results;
+    home.catalogLoading = false; home.catalogError = true;
+    home.submitSearch(eventText);
+    assert.equal(home.messages.at(-1), '请输入关键词'); assert.equal(home.keyword, draft);
+    assert.equal(home.searchTerm, 'committed'); assert.equal(home.searchResults, results);
+    assert.equal(home.catalogGeneration, 0); assert.equal(home.catalogLoading, false);
+    assert.equal(home.catalogError, true); assert.equal(home.stopped, 0);
+    assert.equal(timers.size, 0); assert.equal(routes.length, 0);
+  }
+});
+
+test('refresh immediately signals progress and retains the query while scheduling a new collection', () => {
+  const { home, timers, routes } = harness();
+  home.keyword = 'draft'; home.searchTerm = 'committed'; home.portalUrl = SiteSearch.url('committed');
+  home.catalogLoading = false; home.catalogError = true;
+  home.refreshCatalog();
+  assert.equal(home.messages.at(-1), '正在刷新壁纸…'); assert.equal(home.catalogLoading, true);
+  assert.equal(home.catalogError, false); assert.equal(home.catalogGeneration, 1);
+  assert.equal(home.keyword, 'draft'); assert.equal(home.searchTerm, 'committed');
+  assert.deepEqual(routes, ['refresh']); assert.equal(timers.get(home.timer).delay, 1800);
+  home.refreshCatalog(); assert.equal(home.messages.length, 2, 'Repeated refresh still gives immediate feedback');
+  assert.equal(timers.size, 1, 'Repeated refresh replaces the pending collection');
+});
+
+test('search controls expose busy feedback, refresh progress, IME text and compact setting labels', () => {
+  const page = source.slice(source.indexOf('  private CollectionPage()'), source.indexOf('  private CollectionFooter()'));
+  assert.doesNotMatch(page, /\.enabled\(/, 'Search, clear, categories and return remain clickable for busy feedback');
+  assert.match(page, /onSubmit\(\(_enterKey: EnterKeyType, event\?: SubmitEvent\) => this\.submitSearch\(event\?\.text\)\)/);
+  assert.match(page, /this\.CatalogRefreshButton\(\)/);
+  const refresh = source.slice(source.indexOf('  private CatalogRefreshButton()'), source.indexOf('  private SectionTitle('));
+  assert.match(refresh, /if \(this\.catalogLoading\)[\s\S]*LoadingProgress\(\)/);
+  assert.match(refresh, /hitTestBehavior\(HitTestMode\.None\)/);
+  assert.match(refresh, /onClick\(\(\) => this\.refreshCatalog\(\)\)/);
+  assert.match(source, /Button\(count === 0 \? '自适应'[\s\S]*?fontSize\(13\)\s*\.padding\(\{ left: 4, right: 4 \}\)/);
+  assert.match(source, /Button\(mode === 'system' \? '跟随系统'[\s\S]*?fontSize\(13\)\.padding\(\{ left: 4, right: 4 \}\)/);
+});
+
 test('clear returns to recommendations and selecting even the same category cancels global search', () => {
   const { home } = harness(); const recommended = wallpaper('recommended'); home.items = [recommended];
   home.keyword = '风景'; home.submitSearch(); home.searchResults = [wallpaper('result')];
@@ -297,13 +348,28 @@ test('load more schedules the current query and ignores late old-query completio
   assert.equal(h.timers.get(h.home.timer).delay, 1200);
 });
 
-test('original download busy prevents new searches, clearing, categories, refreshes, paging and collection', async () => {
-  const h = harness(); const { home } = h;
-  home.searchTerm = 'preserved'; home.keyword = 'new draft'; home.originalBusy = true; home.catalogLoading = false;
-  const generation = home.catalogGeneration;
-  home.submitSearch(); home.clearSearch(); home.chooseCategory('电脑壁纸'); home.refreshCatalog(); home.loadMore(); await home.collect();
-  assert.equal(home.searchTerm, 'preserved'); assert.equal(home.keyword, 'new draft'); assert.equal(home.category, '手机壁纸');
-  assert.equal(home.catalogGeneration, generation); assert.equal(h.scripts.length, 0); assert.equal(h.routes.length, 0); assert.equal(h.timers.size, 0);
+test('original download and closing website give feedback without losing draft or navigating', async () => {
+  for (const busy of ['originalBusy', 'portalClosing']) {
+    const h = harness(); const { home } = h;
+    home.searchTerm = 'preserved'; home.keyword = 'new draft'; home[busy] = true; home.catalogLoading = false;
+    const results = [wallpaper('preserved')]; home.searchResults = results;
+    const generation = home.catalogGeneration;
+    const actions = [() => home.submitSearch('new IME text'), () => home.clearSearch(),
+      () => home.chooseCategory('电脑壁纸'), () => home.refreshCatalog(), () => home.loadMore()];
+    for (const action of actions) {
+      const messages = home.messages.length; action();
+      assert.equal(home.messages.length, messages + 1, 'Every blocked action gives immediate feedback');
+      assert.match(home.messages.at(-1), /正在处理中/);
+      assert.equal(home.searchTerm, 'preserved'); assert.equal(home.keyword, 'new draft');
+      assert.equal(home.category, '手机壁纸'); assert.equal(home.searchResults, results);
+      assert.equal(home.catalogGeneration, generation); assert.equal(home.catalogLoading, false);
+      assert.equal(h.scripts.length, 0); assert.equal(h.routes.length, 0); assert.equal(h.timers.size, 0);
+    }
+    if (busy === 'originalBusy') { await home.collect(); assert.equal(h.scripts.length, 0); }
+    home[busy] = false; home.submitSearch();
+    assert.equal(home.searchTerm, 'new draft'); assert.equal(home.catalogGeneration, generation + 1);
+    assert.equal(h.timers.size, 1, 'The preserved draft can be submitted after busy ends');
+  }
 });
 
 test('closing website services returns to the committed query after login synchronization', async () => {

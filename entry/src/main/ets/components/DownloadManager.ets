@@ -20,6 +20,7 @@ export struct DownloadManager {
 
   private foreground(): string { return this.dark ? '#F3F5F8' : '#182230'; }
   private secondary(): string { return this.dark ? '#A7B0BE' : '#697586'; }
+  private accentWash(): string { return `#${this.dark ? '26' : '14'}${this.accentColor.slice(1)}`; }
 
   private recordsChanged(): void {
     const available = this.records.map((record: DownloadRecord) => record.path);
@@ -93,12 +94,12 @@ export struct DownloadManager {
       .gesture(LongPressGesture().onAction(() => {
         if (!this.deleting) { this.editing = true; if (!this.selected.includes(record.path)) { this.toggle(record); } }
       }))
-      Button('导出').fontSize(13).height(34).fontColor(this.accentColor)
-        .backgroundColor(this.dark ? '#243246' : '#EDF3FF').enabled(!this.deleting)
+      Button('导出').fontSize(13).height(40).borderRadius(20).padding({ left: 16, right: 16 })
+        .fontColor(this.accentColor).backgroundColor(this.accentWash()).enabled(!this.deleting)
         .onClick(() => this.onExport(record))
     }
     .width('100%').padding(12).borderRadius(14)
-    .backgroundColor(this.selected.includes(record.path) ? (this.dark ? '#23364C' : '#EAF2FF') :
+    .backgroundColor(this.selected.includes(record.path) ? this.accentWash() :
       (this.dark ? '#19212D' : '#FFFFFF'))
   }
 
@@ -111,11 +112,13 @@ export struct DownloadManager {
           Text(this.editing ? '点按选择文件，删除前会再次确认' : `${this.records.length} 张壁纸 · 点按查看原图，长按管理`)
             .fontSize(12).fontColor(this.secondary())
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Button(this.editing ? '取消' : '编辑').fontSize(13).height(34)
-          .fontColor(this.accentColor).backgroundColor(Color.Transparent).enabled(!this.deleting)
+        Button(this.editing ? '取消' : '编辑').fontSize(13).height(40).borderRadius(20)
+          .padding({ left: 16, right: 16 }).fontColor(this.accentColor)
+          .backgroundColor(this.accentWash()).enabled(!this.deleting)
           .onClick(() => { if (this.editing) { this.cancel(); } else { this.editing = true; } })
         if (!this.editing) {
-          Button('刷新').fontSize(13).height(34).fontColor(this.accentColor).backgroundColor(Color.Transparent)
+          Button('刷新').fontSize(13).height(40).borderRadius(20).padding({ left: 16, right: 16 })
+            .fontColor(this.accentColor).backgroundColor(this.accentWash())
             .onClick(() => this.onRefresh())
         }
       }.width('100%')
@@ -131,14 +134,16 @@ export struct DownloadManager {
       if (this.editing) {
         Row({ space: 12 }) {
           Button(this.selected.length === this.records.length && this.records.length > 0 ? '取消全选' : '全选')
-            .fontSize(13).height(36).fontColor(this.accentColor).backgroundColor(Color.Transparent)
+            .fontSize(13).height(40).borderRadius(20).padding({ left: 16, right: 16 })
+            .fontColor(this.accentColor).backgroundColor(this.accentWash())
             .enabled(!this.deleting).onClick(() => {
               this.selected = this.selected.length === this.records.length ? [] :
                 this.records.map((record: DownloadRecord) => record.path);
             })
           Blank()
           Button(this.deleting ? '正在删除…' : `删除所选 (${this.selected.length})`)
-            .fontSize(13).height(36).backgroundColor('#D94F4F').fontColor(Color.White)
+            .fontSize(13).height(40).borderRadius(20).padding({ left: 16, right: 16 })
+            .backgroundColor('#D94F4F').fontColor(Color.White)
             .enabled(!this.deleting && this.selected.length > 0).onClick(() => this.confirmDelete())
         }.width('100%')
       }
@@ -146,7 +151,8 @@ export struct DownloadManager {
         Column({ space: 12 }) {
           Text('还没有下载的壁纸').fontSize(18).fontColor(this.foreground())
           Text('保存的原图会显示在这里').fontSize(13).fontColor(this.secondary())
-          Button('刷新列表').fontSize(13).backgroundColor(this.accentColor).onClick(() => this.onRefresh())
+          Button('刷新列表').fontSize(13).height(40).borderRadius(20).padding({ left: 16, right: 16 })
+            .fontColor(this.accentColor).backgroundColor(this.accentWash()).onClick(() => this.onRefresh())
         }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding({ bottom: this.bottomInset })
       } else {
         List({ space: 10 }) {
@@ -162,6 +168,6 @@ export struct DownloadManager {
         }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
       }
     }.width('100%').height('100%').padding({ left: 16, right: 16, top: 14, bottom: 12 })
-    .backgroundColor(this.dark ? '#101720' : '#F4F6FA')
+    .backgroundColor(Color.Transparent)
   }
 }
