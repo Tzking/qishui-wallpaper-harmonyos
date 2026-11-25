@@ -295,6 +295,81 @@ test('cancelled website preparation never reports a late started result',async()
   const pending=service.requestWebsiteDownload({evaluate:()=>new Promise(resolve=>{release=resolve;}),navigate(){}},{thumbnail:thumb});
   service.cancel();release('started');assert.equal(await pending,false);
 });
+function categoryPage(href, { loading = false, selected = true, cards = true } = {}) {
+  const node = (text = '') => ({ textContent:text, isConnected:true, hidden:false, disabled:false, getAttribute:()=>null, getClientRects:()=>[{}] });
+  const tab=node('图片'), feed=node();
+  return { URL, location:new URL(href), getComputedStyle:()=>({display:'block',visibility:'visible'}), document:{
+    querySelector:selector=>selector.includes('gallery-tabs') ? selected ? tab : null : selector === '.feed-section' ? feed : null,
+    querySelectorAll:selector=>selector.includes('aria-busy') ? loading ? [node('加载中')] : [] : selector === '.feed-section .wallpaper-card' ? cards ? [node()] : [] : []
+  }};
+}
+test('category route readiness requires exact canonical public route, selected tab and a settled visible feed',()=>{
+  const expected='https://qishuibizhi.com/category?kind=wide&channel=desktop&sort=latest&tag=风景';
+  const check=(href,options={})=>vm.runInNewContext(OriginalSource.categoryRouteReadyScript(expected),categoryPage(href,options));
+  assert.equal(check(expected),true);
+  for(const href of ['https://qishuibizhi.com/',expected.replace('wide','image'),expected.replace('qishuibizhi.com','evil.example'),expected.replace('https://','https://user@'),expected.replace('.com/','.com:8443/')]) assert.equal(check(href),false);
+  assert.equal(check(expected,{loading:true}),false); assert.equal(check(expected,{selected:false}),false); assert.equal(check(expected,{cards:false}),false);
+  for(const value of [expected+'&kind=image',expected+'&token=abc',expected.replace('wide','unknown'),expected.replace('desktop','other'),expected.replace('latest','other'),expected+'#detail']) {
+    assert.equal(vm.runInNewContext(OriginalSource.categoryRouteReadyScript(value),categoryPage(value)),false);
+  }
+});
+test('category wide and phone favorites wait for their source route before paging to the exact thumbnail',async()=>{
+  for(const route of ['https://qishuibizhi.com/category?kind=wide&channel=desktop&sort=recommend','https://qishuibizhi.com/category?kind=image&channel=phone&sort=latest']) {
+    const {service,tick}=runtime(); let navigated=false, readyChecks=0, pages=0, opened=false, initialOpen=true;
+    const navigation=[];
+    const bridge={navigate(url){navigation.push(url);navigated=true;},evaluate:async script=>{
+      if(script.includes('qishui-original: inspect'))return JSON.stringify(opened?{url:fullUrl,matched:true}:{url:'',matched:false});
+      if(script.includes('qishui-original: category-route-ready')) {
+        readyChecks++; tick(400);
+        const context=categoryPage(readyChecks===1?'https://qishuibizhi.com/':route,{loading:readyChecks===2});
+        return String(vm.runInNewContext(script,context));
+      }
+      if(script.includes('qishui-original: open')) {
+        if(initialOpen){initialOpen=false;return 'false';}
+        assert.equal(navigated,true);assert.ok(readyChecks>=3,'Do not open a stale or loading source');
+        opened=pages>=1;return String(opened);
+      }
+      if(script===SiteCatalog.loadMoreScript()){assert.ok(readyChecks>=3);pages++;return 'true';}
+      if(script.includes('home-tabs'))assert.fail('Category routes must not prepare a homepage channel');
+      return 'false';
+    }};
+    const result=await service.resolve(bridge,{thumbnail:thumb,url:route,title:'same title',category:'图片'},()=>{});
+    assert.equal(result.url,fullUrl);assert.equal(pages,1);assert.deepEqual(navigation,[route]);
+  }
+});
+test('wrong or loading category documents never page or open a similarly titled image',async()=>{
+  for(const mode of ['wrong-origin','stale-route','loading']) {
+    const {service}=runtime();let opens=0,pages=0;
+    const route='https://qishuibizhi.com/category?kind=brand&channel=phone&sort=recommend';
+    const bridge={navigate(){},evaluate:async script=>{
+      if(script.includes('qishui-original: inspect'))return JSON.stringify({url:'',matched:false});
+      if(script.includes('qishui-original: open')){opens++;return 'false';}
+      if(script.includes('qishui-original: category-route-ready'))return String(vm.runInNewContext(script,categoryPage(mode==='wrong-origin'?'https://evil.example/category?kind=brand':mode==='stale-route'?'https://qishuibizhi.com/':route,{loading:mode==='loading'})));
+      if(script===SiteCatalog.loadMoreScript()){pages++;return 'true';}
+      return 'false';
+    }};
+    const result=await service.resolve(bridge,{thumbnail:thumb,url:route,title:'same title',category:'图片'},()=>{});
+    assert.equal(result.matched,false);assert.equal(pages,0);assert.equal(opens,1,'Only the pre-navigation exact-thumbnail check runs');
+  }
+});
+test('category recovery keeps bounded public title fallback and never treats a same-title thumbnail as matched',async()=>{
+  const {service}=runtime();let pages=0,opened=false,searchReady=false;const routes=[];
+  const route='https://qishuibizhi.com/category?kind=wide&channel=desktop&sort=recommend';
+  const different=dom({cardSrc:'https://cdn.example.test/different.jpeg',noDialog:true});
+  assert.equal(different.run(OriginalSource.openScript(thumb)),false);
+  assert.deepEqual(different.clicks,[]);
+  const bridge={navigate:url=>routes.push(url),evaluate:async script=>{
+    if(script.includes('qishui-original: inspect'))return JSON.stringify(opened?{url:fullUrl,matched:true}:{url:'',matched:false});
+    if(script.includes('qishui-original: category-route-ready'))return 'true';
+    if(script===SiteSearch.prepareScript('same title')){searchReady=true;return 'true';}
+    if(script.includes('qishui-original: open')){opened=searchReady;return String(opened);}
+    if(script===SiteCatalog.loadMoreScript()){pages++;return 'true';}
+    return 'false';
+  }};
+  const result=await service.resolve(bridge,{thumbnail:thumb,url:route,title:'same title',category:'宽屏'},()=>{});
+  assert.equal(result.url,fullUrl);assert.equal(pages,3);
+  assert.deepEqual(routes,[route,SiteSearch.url('same title')]);
+});
 const homeSource=read('components/Home.ets');
 function homeMethod(name){
  const match=new RegExp(`^  (?:private )?(?:async )?${name}\\(`,'m').exec(homeSource);assert.ok(match);

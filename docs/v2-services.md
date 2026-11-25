@@ -1,6 +1,28 @@
-# 2.2.6 数据与服务设计
+# 2.3.0 数据与服务设计
 
-## 2.2.6 下载页与操作区修订
+## 2.3.0 导航、分类与浏览会话
+
+版本元数据、PublicImageLoader、OriginalFileDownload 的明确应用 UA 及两项断言已同步 **2.3.0 / 2003000**。导航、分类原生映射、视频预览与会话重构已实现。最终 17 文件纯 Node 回归 **259/259 通过，0 失败、0 取消、0 跳过**，源码 ZIP 可复现且无需浏览器或研究目录；release 与产物证据见 [验证记录](VALIDATION.md)。
+
+底部页签为“发现 / 分类 / 下载 / 我的”；本地收藏改由“我的”原生入口打开，保留 Preferences 存储、搜索、横竖屏筛选和详情。分类跟随官网 `/discover` 分类页签的四组“视频 / 手机壁纸 / 厂商 / 电脑壁纸”，进入真实 `/category` 后动态读取细分与推荐/最新/热门排序，并用官网正常滚动分页，不硬编码假内容或私有接口。
+
+SiteDiscovery 从官网实际公共 DOM 映射四组、分类卡片和“查看全部”路由，并将细分、排序及宽屏频道操作交给官网正常控件。官方批量入口提供单项勾选、全选、取消和授权下载，完成状态只按真实已保存文件观察，不能把动作已提交当作整批完成。真实匿名浏览器的 13 阶段探针已验证路由、细分、排序与选择操作，全程 1 页无 popup 泄漏；未触发正式下载，未验证真实额度下载或 ZIP。
+
+分类模块保留当前 route、snapshot、前 2000 条 items 与 scrollOffset；返回相同 URL 不重新 navigate，只正常关闭详情，resumeKey 可触发恢复后重读。稳定追加达到 2000 条后不裁头；透明根背景沿用 Home，卡片图左下角叠加站点分辨率。OriginalSource 支持恢复 `/category` 原路由并通过官网正常分页找回旧分类图。
+
+批量观察使用固定 180 秒总截止与 15 秒未开始截止，识别 download serial 尚未增加时的 attempt start failure；已开始后的 4 秒静默只汇报“已保存文件”，不声称整个 batch 全部完成。迟到状态不能延长总 deadline。
+
+SiteVideo 读取公开详情中的真实媒体，NativeVideoPreview 使用原生播放器预览；下载列表支持已保存 MP4 原生播放。恢复来源只接受合法官网 `/category` 且 kind 为 video 的 pageUrl；当前无匹配才导航，公开 DOM 就绪后最多 10 页、24 秒按精确 poster 找回，不按标题替代，取消或新路由立即停止。本地 MP4 不解析网页。播放器观察 poster 变化，切换时隔离旧媒体；Node 和编译结果不能推断设备播放效果。
+
+频道准备与提取以明确的 matched、loading、empty、hasMore 协议协作。点击频道后的 selected 标签变化可能早于 cards 替换，prepare=false 不能被忽略；未匹配新频道前不得把旧卡片发布到新频道，电脑壁纸与头像已取得真实公开浏览器的频道切换和分页证据，ArkWeb 与设备交互仍待验收。
+
+既有随机整批刷新根因是 Home 每轮将有效实时结果前置，同时 SiteCatalog 只提取最后 300 条，导致列表 ID 前缀变化、数据源触发 onDataReloaded；返回前台时默认重载网页的账号刷新又使共享频道与分页重置。CatalogSession 按频道与查询隔离：首次有效实时结果替换缓存一次，后续稳定按 ID 更新并追加，活跃列表上限 2000 且不裁头；500 条仅为持久化快照限制，不反向修改活跃列表。达到会话上限时不因新的滚动窗口重排旧项。
+
+常规 onShow 账号同步只读公开状态，不重载网站。显式手动刷新采用事务暂停采集、失效迟到任务，完成后恢复当前频道/查询/分类数据集。原图准备、网站服务和账号操作继续与目录采集协调；后台下载、下载管理、高清预览、真实头像、汽水红及下载沉浸背景的既有能力保留，设备证据需按版本分别确认。
+
+2.2.5 已确认真实头像、已登录与默认红色显示；主 agent 最新核对设备现已安装 2.2.6，尚无后台无切页下载、多选删除、高清手势交互验收结论。2.3.0 尚未安装，不从旧截图或浏览器 DOM 验证推定 HAP 已实机通过。真实 Edge 已验证电脑壁纸、头像的切换等待协议及正常分页，具体数量和边界见验证记录。
+
+## 2.2.6 下载页与操作区修订（历史）
 
 DownloadManager 根 Column 使用透明背景，沿用 Home 渐变；操作按钮统一为 40vp 高、20vp 圆角的 accentWash 胶囊。底部避让留在 List 尾部 footer，不缩短整个 Column。Home 自适应及主题模式按钮内边距为 4vp；搜索忙碌按钮移除 enabled 禁用，保留 guard 并立即提示，不导航、不丢草稿；右侧刷新提供 catalogLoading spinner 和即时提示，空白搜索提示，IME 优先读取 API11 起提供的 SubmitEvent.text、回退 keyword。版本元数据及 PublicImageLoader、OriginalFileDownload 和两项 UA 测试断言同步 **2.2.6 / 2002006**。最终完整 13 文件回归 **194/194 通过，0 失败、0 取消、0 跳过**，release 的 CompileArkTS、PackageHap 与 PackingCheck 成功，产物已核验 `2.2.6 / 2002006 / debug=false`，详见 [验证记录](VALIDATION.md)。2.2.6 尚无实机验收证据，视觉与正常空闲搜索命中/服务器结果仍待签装验证。
 
@@ -104,7 +126,7 @@ Home 保留唯一 `@State NavigationShellOptions`，模型使用 `@Observed`。�
 
 页面完成、活动子窗口、手动刷新、关闭前和应用返回前台更新状态。水合检测最多四轮，每轮 JavaScript 最多 500ms、轮间 250ms，代次使导航前的响应失效；关闭子窗口还校验控制器身份，防止异步等待期间关闭新弹窗。`WebCookieManager.saveCookieAsync()` 请求保存会话，关闭时该操作另限 500ms，不读取 Cookie 内容。登录凭据、验证码、错误反馈由官网表单处理；没有读取输入框、浏览器存储或私有页面状态，没有凭空构造退出接口。
 
-2.2.4 已实机通过原生登录与重启保持；2.2.5 实际头像及切换账号隔离仍待同签覆盖安装验收。注册、密码重置、登录子窗口和退出需分别实际验证，不从已有会话推断通过，也不推断未观察到的会员信息、云端历史或自动同步效果。
+2.2.4 已实机通过原生登录与重启保持；2.2.5 实际头像、已登录与默认红色显示已有实机截图，切换账号隔离仍待设备验收。注册、密码重置、登录子窗口和退出需分别实际验证，不从已有会话推断通过，也不推断未观察到的会员信息、云端历史或自动同步效果。
 
 ## 2.0.2 安全区与导航（历史）
 
@@ -114,7 +136,7 @@ Home 保留唯一 `@State NavigationShellOptions`，模型使用 `@Observed`。�
 
 ## 公开内容目录
 
-`SiteCatalog.ets` 生成以下在网站同源页面执行的脚本：
+2.3.0 以本页开头的会话隔离与准备协议为当前设计；下面保留脚本职责说明。`SiteCatalog.ets` 生成在网站同源页面执行的脚本：
 
 - `extractionScript()`：只读公开 DOM，获取真实卡片标题、缩略图、来源 URL、选中频道及站点标注尺寸。
 - `categoryScript(name)`：只接受手机壁纸、电脑壁纸、头像，点击 `.home-tabs button[role="tab"]`；已选中的频道直接返回。
@@ -124,14 +146,14 @@ Home 保留唯一 `@State NavigationShellOptions`，模型使用 `@Observed`。�
 
 脚本校验 HTTPS 与站点主机，不读取 Cookie、浏览器存储、私有 React 状态或安全接口响应，不生成下载票据。没有独立详情链接时保存真实来源页，不构造虚假详情路由。缩略图 URL 和已加载内容都来自网页公开内容；不在源码中内置假壁纸。
 
-目录每次提取最多最近 300 张，避免无限列表达到 300 张后永远拿不到新页。原生端以官网当前有效条目优先，旧缓存按 ID 去重追加，总量最多 500 条；不再让旧 500 条占满阻止当前内容进入。空列表阶段做有限重试；断网或采集失败时显示缓存/重试入口。发现页搜索使用上文 SiteSearch 官网完整图片结果；收藏页在本机筛选，搜索结果不混入推荐缓存。
+2.3.0 将网页提取批次和原生活跃会话分离：即使 DOM 的本次可见集合发生变化，原生会话仍稳定保留已见卡片并追加新 ID，不再每轮把有效条目前置或按缓存上限裁切。活跃会话最多 2000 条，持久化快照最多 500 条；首页、搜索与分类的频道/查询身份分别隔离。空列表阶段按明确准备、匹配、加载及空态协议做有限重试；断网或采集失败显示缓存/重试入口。发现页搜索使用 SiteSearch 官网完整图片结果；收藏页在本机筛选，搜索和分类结果不混入推荐缓存。
 
 ## 模型
 
 `models/Wallpaper.ets` 导出：
 
 - `Wallpaper`：`id`、`title`、`thumbnail`、`url`、`originalUrl`、`category`；`width`、`height` 为站点标注尺寸，缺失时回退图片尺寸。`url` 是公开详情或实际来源页，不是授权原图地址。
-- `AppSettings`：默认 `accentColor = '#0A59F7'`、`themeMode = 'system'`、`adaptiveGrid = true`、`gridColumns = 2`、`compactMode = false`。`gridColumns` 保留手动选择；默认由自适应模式计算实际列数。
+- `AppSettings`：默认 `accentColor = '#FF2442'`、`themeMode = 'system'`、`adaptiveGrid = true`、`gridColumns = 2`、`compactMode = false`。`gridColumns` 保留手动选择；默认由自适应模式计算实际列数。
 
 卡片及详情图上叠加已有尺寸元数据；预览图片来自缩略图，保存预览不会生成或替代授权原图，尺寸标签不会写入文件。
 
@@ -156,7 +178,7 @@ static async saveCachedWallpapers(context: common.UIAbilityContext, items: Wallp
 
 ## 下载与文件
 
-`PublicImageLoader` 自 2.0.1 起统一通过 NetworkKit 匿名获取公开缩略图。2.0.2 引入真实应用 UA 修复，2.2.2 保留策略并更新标识为 `User-Agent: QishuiWallpaper/2.2.2 (HarmonyOS; public-thumbnail)`；不添加 Referer、Cookie 或 Authorization，保留 URL 的公开图片变换参数和原主机，不解析或绕过挑战页面。检查 HTTP 200、5 MiB 响应上限、JPEG/PNG/WebP/GIF 文件头与 5000 万源像素上限；HTTP 567 等非 200 响应不缓存，结束时释放 HTTP 资源。任务并发最多 3、排队最多 24，压缩字节 LRU 最多 8 MiB 且 48 项；不缓存共享 PixelMap。每个消费者最多解码 1024×1024 RGBA 且保持宽高比，必须释放自己的 PixelMap。
+`PublicImageLoader` 自 2.0.1 起统一通过 NetworkKit 匿名获取公开缩略图。2.0.2 引入真实应用 UA 修复，当前 2.3.0 保留策略并更新标识为 `User-Agent: QishuiWallpaper/2.3.0 (HarmonyOS; public-thumbnail)`；不添加 Referer、Cookie 或 Authorization，保留 URL 的公开图片变换参数和原主机，不解析或绕过挑战页面。检查 HTTP 200、5 MiB 响应上限、JPEG/PNG/WebP/GIF 文件头与 5000 万源像素上限；HTTP 567 等非 200 响应不缓存，结束时释放 HTTP 资源。任务并发最多 3、排队最多 24，压缩字节 LRU 最多 8 MiB 且 48 项；不缓存共享 PixelMap。每个消费者最多解码 1024×1024 RGBA 且保持宽高比，必须释放自己的 PixelMap。
 
 UA 选择依据来自设备公开目录缓存中的实际失败 URL：4 张 hbimg 图片在匿名、原 URL 与 Accept 不变时，精确默认 UA `libcurl-agent/1.0` 均返回 HTTP 567 / TencentEdgeOne / text/html（7351 或 7352 字节）；应用 UA 均返回 HTTP 200 / WebP（依次 51858、46048、36418、56600 字节）。dtstatic 对照在两种 UA 下均为 HTTP 200 / JPEG（46511 字节）。这是一组公开缩略图的可复现网络对照，不能推断所有图片永久可用或 2.0.2 真机已经验证通过。
 

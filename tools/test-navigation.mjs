@@ -25,7 +25,7 @@ const methods = ['aboutToAppear', 'syncNavigationOptions', 'selectTab', 'updateV
   'dark', 'foreground', 'secondary', 'accentInk', 'onBackPress', 'scrollBottomInset'].map(method).join('\n');
 const js = stripTypeScriptTypes(`${model.replace(/^@Observed\s*$/gm, '').replace(/export class/g, 'class')}
 class HomeHarness { ${methods} }`, { mode: 'transform', sourceUrl: 'qishui-navigation.ts' });
-const { NavigationLayout, NavigationShellOptions, NavigationShellContext, HomeHarness } = new Function('setTimeout', `${js}\nreturn { NavigationLayout, NavigationShellOptions, NavigationShellContext, HomeHarness };`)(() => 1);
+const { NavigationLayout, NavigationShellOptions, NavigationShellContext, HomeHarness } = new Function('clearTimeout', 'setTimeout', `${js}\nreturn { NavigationLayout, NavigationShellOptions, NavigationShellContext, HomeHarness };`)(() => {}, () => 1);
 
 function immersiveExpression(pattern) {
   const match = pattern.exec(immersive);
@@ -46,7 +46,8 @@ function createHome(wrapOptions = value => value) {
     navigationOptions: wrapOptions(new NavigationShellOptions()), navigationContext: new NavigationShellContext(), control: {}, settings: { themeMode: 'system', accentColor: '#087F8C' },
     systemDark: false, safeBottom: 0, safeLeft: 0, safeRight: 0, viewportWidth: 390, keyboardShown: false,
     keyword: 'old query', filter: '横屏', filePreview: '', portalOpen: false, detailOpen: false,
-    downloadRefreshes: 0, visibleUpdates: 0,
+    catalogGeneration:0, favoritesOpen:false, downloadRefreshes: 0, visibleUpdates: 0,
+    resumeDataset() {}, discoveryItems(){return [];}, favoriteItems(){return [];}, favoritesSource:{update(){}},
     restore() {}, visibleItems() { return []; }, reloadDownloads() { this.downloadRefreshes++; },
     cardSource: { update() { instance.visibleUpdates++; } }
   });
@@ -119,8 +120,8 @@ test('captured builder options update on the first direct 我的 click, without 
   captured.onChange(3);
   assert.equal(home.tab, 3);
   assert.equal(captured.index, 3);
-  assert.equal(home.keyword, '');
-  assert.equal(home.filter, '全部');
+  assert.equal(home.keyword, 'old query');
+  assert.equal(home.filter, '横屏');
   assert.equal(home.navigationOptions, captured);
 });
 

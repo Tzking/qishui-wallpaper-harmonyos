@@ -19,7 +19,9 @@ function method(name) {
 }
 const methods = ['catalogUrl', 'queueCollect', 'evaluateCatalog', 'navigateCatalog', 'onServiceLoaded',
   'resetCatalog', 'submitSearch', 'clearSearch', 'chooseCategory', 'collect', 'refreshCatalog',
-  'loadMore', 'visibleItems', 'selectTab', 'onBackPress', 'closePortal', 'openOriginal', 'rememberOriginal', 'favorite'];
+  'loadMore', 'isFavorites', 'catalogKey', 'discoveryItems', 'favoriteItems', 'resumeDataset', 'visibleItems', 'selectTab', 'onBackPress', 'closePortal', 'openOriginal', 'rememberOriginal', 'favorite', 'updateVisibleData', 'updateFavoritesData', 'refreshAccount', 'receiveAccount', 'onForegroundChanged', 'previewDownload'];
+const sessionSource = readFileSync(new URL('../entry/src/main/ets/models/CatalogSession.ets', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replace(/export class/g, 'class');
+const CatalogSession = new Function(`${stripTypeScriptTypes(`class Wallpaper {} ${sessionSource}`, {mode:'transform'})}; return CatalogSession;`)();
 const js = stripTypeScriptTypes(`class HomeHarness { ${methods.map(method).join('\n')} }`, { mode: 'transform' });
 // Service scripts have their own DOM tests. Here a bridge labels script requests and supplies page responses.
 const SiteSearch = {
@@ -54,10 +56,11 @@ function harness(options = {}) {
   Object.assign(home, {
     alive: true, serviceAttached: true, portalOpen: false, originalBusy: false, portalClosing: false,
     collecting: false, accountRefreshing: false, favoriteBusy: false, catalogGeneration: 0, searchEmptySince: 0, searchTerm: '', keyword: '', searchResults: [],
-    tab: 0, category: '手机壁纸', filter: '全部', items: [], favorites: [],
+    catalogSession: new CatalogSession(), categoryResumeKey: 0, favoritesOpen: false, localFavoritesKeyword: '', localFavoritesFilter: '全部', tab: 0, category: '手机壁纸', filter: '全部', items: [], favorites: [],
     catalogLoading: true, catalogError: false, hasMore: true, timer: -1,
     portalUrl: 'https://qishuibizhi.com/', stopped: 0, messages: [],
     searchController: { stopEditing() { home.stopped++; } },
+    syncNavigationOptions() {},
     toast(message) { this.messages.push(message); }, context() { return {}; }, reloadDownloads() {},
     portalControl: {
       downloadSnapshot: () => ({ state: 'idle', attempt: 0, serial: 0, received: 0, total: 0, percent: -1, failure: '', path: '' }),
@@ -96,10 +99,10 @@ test('favorites use local case-insensitive text plus landscape/portrait filterin
   const portrait = wallpaper('p', { title: 'Blue 山水' });
   const landscape = wallpaper('l', { title: 'BLUE 湖水', width: 1920, height: 1080 });
   const square = wallpaper('s', { title: 'Blue 方图', category: '头像', width: 512, height: 512 });
-  home.favorites = [portrait, landscape, square]; home.tab = 1; home.keyword = ' blue '; home.searchTerm = 'committed';
-  home.filter = '竖屏'; assert.deepEqual(home.visibleItems(), [portrait]);
-  home.filter = '横屏'; assert.deepEqual(home.visibleItems(), [landscape, square]);
-  home.filter = '全部'; home.keyword = '  头像 '; assert.deepEqual(home.visibleItems(), [square]);
+  home.favorites = [portrait, landscape, square]; home.favoritesOpen = true; home.localFavoritesKeyword = ' blue '; home.searchTerm = 'committed';
+  home.localFavoritesFilter = '竖屏'; assert.deepEqual(home.visibleItems(), [portrait]);
+  home.localFavoritesFilter = '横屏'; assert.deepEqual(home.visibleItems(), [landscape, square]);
+  home.localFavoritesFilter = '全部'; home.localFavoritesKeyword = '  头像 '; assert.deepEqual(home.visibleItems(), [square]);
   home.submitSearch(); assert.equal(home.searchTerm, 'committed'); assert.equal(home.stopped, 1); assert.equal(scripts.length, 0);
 });
 
@@ -121,8 +124,8 @@ test('IME committed text takes priority over a lagging draft and missing events 
   assert.equal(home.searchTerm, '中文完成'); assert.equal(home.keyword, '中文完成');
   home.keyword = 'fallback'; home.submitSearch(undefined);
   assert.equal(home.searchTerm, 'fallback');
-  home.tab = 1; home.submitSearch('收藏完成');
-  assert.equal(home.keyword, '收藏完成'); assert.equal(home.searchTerm, 'fallback');
+  home.favoritesOpen = true; home.submitSearch('收藏完成');
+  assert.equal(home.localFavoritesKeyword, '收藏完成'); assert.equal(home.searchTerm, 'fallback');
 });
 
 test('empty search gives feedback while preserving committed results and draft', () => {
@@ -188,18 +191,18 @@ test('changing the current homepage channel clicks it before the delayed extract
   assert.equal(timers.size, 1);
 });
 
-test('system back from favorites restores the submitted discovery query', () => {
+test('system back from local favorites returns to 我的 and preserves the discovery draft', () => {
   const { home } = harness();
-  home.tab = 1; home.keyword = '本地收藏'; home.searchTerm = '风景'; home.filePreview = ''; home.detailOpen = false;
+  home.tab = 3; home.favoritesOpen = true; home.keyword = '未提交草稿'; home.searchTerm = '风景'; home.filePreview = ''; home.detailOpen = false;
   assert.equal(home.onBackPress(), true);
-  assert.equal(home.tab, 0); assert.equal(home.keyword, '风景'); assert.equal(home.filter, '全部');
+  assert.equal(home.tab, 3); assert.equal(home.favoritesOpen, false); assert.equal(home.keyword, '未提交草稿');
 });
 
-test('switching tabs preserves the submitted search and restores it instead of the unfinished draft', () => {
+test('switching tabs preserves both submitted search and unfinished discovery draft', () => {
   const { home } = harness();
   home.searchTerm = '已提交'; home.keyword = '未提交'; home.searchResults = [wallpaper('result')];
-  home.selectTab(1); assert.equal(home.keyword, ''); home.keyword = '收藏输入'; home.filter = '竖屏';
-  home.selectTab(0); assert.equal(home.keyword, '已提交'); assert.equal(home.filter, '全部');
+  home.selectTab(1); assert.equal(home.keyword, '未提交'); home.localFavoritesKeyword = '收藏输入'; home.localFavoritesFilter = '竖屏';
+  home.selectTab(0); assert.equal(home.keyword, '未提交'); assert.equal(home.localFavoritesFilter, '竖屏');
   assert.equal(home.searchTerm, '已提交'); assert.equal(home.searchResults[0].id, 'result');
 });
 
@@ -293,7 +296,7 @@ test('recommendation collection caches only its channel and retains a known orig
   assert.equal(h.cached.length, 1); assert.equal(h.cached[0][0].id, 'same');
 });
 
-test('current catalog leads a full old cache, deduplicates it and preserves favorites while persisting at most 500 entries', async () => {
+test('first live replaces seed once; later windows preserve live order and originals', async () => {
   let response = payload([wallpaper('fresh'), wallpaper('old-250', { title: 'current title' }), wallpaper('fresh', { title: 'latest fresh' })]);
   const h = harness({ evaluate: async () => response });
   const favorites = [wallpaper('favorite')]; h.home.favorites = favorites;
@@ -302,17 +305,17 @@ test('current catalog leads a full old cache, deduplicates it and preserves favo
   // A duplicate persisted in an old cache must not consume a retained slot.
   h.home.items[499] = { ...h.home.items[0] };
   await h.home.collect(0);
-  assert.equal(h.home.items.length, 500);
-  assert.deepEqual(h.home.items.slice(0, 4).map(item => item.id), ['fresh', 'old-250', 'old-0', 'old-1']);
+  assert.equal(h.home.items.length, 2);
+  assert.deepEqual(h.home.items.map(item => item.id), ['fresh', 'old-250']);
   assert.equal(h.home.items[0].title, 'latest fresh'); assert.equal(h.home.items[1].title, 'current title');
   assert.equal(h.home.items[1].originalUrl, 'https://images.example.test/legacy.png');
-  assert.equal(new Set(h.home.items.map(item => item.id)).size, 500);
-  assert.deepEqual(h.cached.at(-1), h.home.items); assert.equal(h.home.favorites, favorites);
+  assert.equal(new Set(h.home.items.map(item => item.id)).size, 2);
+  assert.deepEqual(h.cached.at(-1), h.home.items.map(item => ({ ...item }))); assert.equal(h.home.favorites, favorites);
   response = payload([wallpaper('next-current'), wallpaper('fresh', { title: 'refreshed' })]);
   await h.home.collect(1);
-  assert.deepEqual(h.home.items.slice(0, 4).map(item => item.id), ['next-current', 'fresh', 'old-250', 'old-0']);
-  assert.equal(h.home.items.length, 500); assert.equal(h.home.items[1].title, 'refreshed');
-  assert.deepEqual(h.cached.at(-1), h.home.items);
+  assert.deepEqual(h.home.items.map(item => item.id), ['fresh', 'old-250', 'next-current']);
+  assert.equal(h.home.items.length, 3); assert.equal(h.home.items[0].title, 'refreshed');
+  assert.deepEqual(h.cached.at(-1), h.home.items.map(item => ({ ...item })));
 });
 
 test('a new query queued behind a stuck old evaluation retries after its bounded timeout', async () => {
@@ -444,4 +447,126 @@ test('a request becoming original-busy in flight cannot publish an extraction re
   h.home.searchTerm = 'pending'; const pending = h.home.collect(0); await flush();
   h.home.originalBusy = true; extraction.resolve(payload([wallpaper('too-late')])); await pending;
   assert.deepEqual(h.home.searchResults, []); assert.equal(h.home.collecting, false); assert.equal(h.timers.size, 0);
+});
+
+const dataSourceText = readFileSync(new URL('../entry/src/main/ets/models/WallpaperDataSource.ets', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replace(/export class/g, 'class');
+const WallpaperDataSource = new Function(`${stripTypeScriptTypes(dataSourceText, {mode:'transform'})}; return WallpaperDataSource;`)();
+
+test('real Home collection and DataSource preserve live viewport order across overlapping last-300 DOM windows', async () => {
+  let response = payload(Array.from({length:300}, (_,i) => wallpaper(`live-${i}`)));
+  const h = harness({evaluate:async()=>response});
+  const source = new WallpaperDataSource(), events = [];
+  source.registerDataChangeListener({onDataReloaded(){events.push('reload');},onDataChange(i){events.push(`change:${i}`);},onDataAdd(i){events.push(`add:${i}`);},onDataDelete(i){events.push(`delete:${i}`);}});
+  await h.home.collect(0); source.update(h.home.visibleItems()); events.length=0;
+  for (let page=1; page<=3; page++) {
+    response=payload(Array.from({length:300},(_,i)=>wallpaper(`live-${page*100+i}`)));
+    await h.home.collect(0); source.update(h.home.visibleItems());
+  }
+  assert.equal(source.totalCount(),600);
+  assert.equal(source.getData(0).id,'live-0'); assert.equal(source.getData(250).id,'live-250');
+  assert.equal(source.getData(599).id,'live-599');
+  assert.equal(events.filter(e=>e==='reload').length,0);
+  assert.equal(events.filter(e=>e.startsWith('add:')).length,300);
+  assert.equal(h.cached.at(-1).length,500,'Only persistence is capped to 500');
+});
+
+test('category preparation false and unmatched or loading channel snapshots cannot contaminate the channel', async () => {
+  for (const phase of ['prepare','unmatched','loading']) {
+    const h=harness();
+    h.home.portalControl.evaluate=async script=>{
+      h.scripts.push(script);
+      if(script.startsWith('catalog:category:'))return phase==='prepare'?'false':'true';
+      return payload([wallpaper('wrong')],{matched:phase!=='unmatched',loading:phase==='loading'});
+    };
+    await h.home.collect(0);
+    assert.deepEqual(h.home.items,[]); assert.equal(h.cached.length,0);
+    if(phase==='prepare')assert.ok(!h.scripts.includes('catalog:extract'));
+  }
+});
+
+test('channel caches restore immediately and returning discovery pauses classification ownership before preparing its channel', async () => {
+  const h=harness({evaluate:async()=>payload([wallpaper('phone')])});
+  await h.home.collect(0);
+  h.home.chooseCategory('电脑壁纸');
+  assert.deepEqual(h.home.items,[],'Phone cards cannot masquerade as computer cards');
+  h.home.portalControl.evaluate=async script=>script.startsWith('catalog:category:')?'true':payload([wallpaper('computer',{category:'电脑壁纸'})]);
+  await h.home.collect(0);
+  h.home.chooseCategory('手机壁纸');
+  assert.deepEqual(h.home.items.map(item=>item.id),['phone']);
+  h.home.selectTab(1); const count=h.scripts.length; await h.home.collect(0);
+  assert.equal(h.scripts.length,count,'Home collector yields the shared bridge to 分类');
+  h.home.keyword='unfinished'; h.home.selectTab(0);
+  assert.equal(h.home.keyword,'unfinished'); assert.equal(h.home.categoryActive,false);
+});
+
+test('favorites overlay has an independent source, local query/filter and ordered back stack', () => {
+  const {home}=harness(); home.tab=3;
+  home.items=[wallpaper('discover')]; home.favorites=[wallpaper('saved')]; home.keyword='unfinished discovery';
+  const main=new WallpaperDataSource(), local=new WallpaperDataSource(); home.cardSource=main; home.favoritesSource=local;
+  home.updateVisibleData();
+  let discoveryUpdates=0; const update=main.update.bind(main); main.update=items=>{discoveryUpdates++;update(items);};
+  home.favoritesOpen=true; home.localFavoritesKeyword='saved'; home.updateFavoritesData();
+  assert.equal(main.getData(0).id,'discover'); assert.equal(local.getData(0).id,'saved');
+  home.localFavoritesFilter='横屏';home.updateFavoritesData();assert.equal(local.totalCount(),0);assert.equal(main.getData(0).id,'discover');
+  assert.equal(discoveryUpdates,0,'Favorites observers never notify the discovery data source');
+  home.filePreview='/original.jpg';home.videoOpen=true;home.detailOpen=true;
+  home.onBackPress();assert.equal(home.filePreview,'');assert.equal(home.videoOpen,true);
+  home.onBackPress();assert.equal(home.videoOpen,false);assert.equal(home.detailOpen,true);
+  home.onBackPress();assert.equal(home.detailOpen,false);assert.equal(home.favoritesOpen,true);
+  home.onBackPress();assert.equal(home.favoritesOpen,false);assert.equal(home.tab,3);
+  assert.equal(home.keyword,'unfinished discovery');assert.equal(home.localFavoritesKeyword,'saved');
+});
+
+test('ordinary foreground account read never reloads the shared website or invalidates the active dataset', async () => {
+  const {home}=harness();const calls=[];
+  home.account={status:'guest',avatar:''};home.portalControl.refreshAccount=async reload=>{calls.push(reload);return {status:'guest',avatar:''};};
+  home.onForegroundChanged();await flush();
+  assert.deepEqual(calls,[false]);assert.equal(home.catalogGeneration,0);
+  assert.match(source,/control\.onShow = \(\) => \{ this\.refreshAccount\(false, false\); \}/);
+});
+
+test('explicit account refresh invalidates old collectors and lets active classification restore its own route', async () => {
+  const h=harness();const {home}=h;home.tab=1;home.account={status:'guest',avatar:''};home.categoryActive=true;
+  let reloaded=false;home.portalControl.refreshAccount=async reload=>{reloaded=reload;assert.equal(home.categoryActive,false);return {status:'guest',avatar:''};};
+  await home.refreshAccount(true);
+  assert.equal(reloaded,true);assert.equal(home.catalogGeneration,1);assert.equal(home.categoryActive,true);assert.equal(home.categoryResumeKey,1);
+  assert.equal(h.routes.length,0,'Home must not overwrite the category route');
+});
+
+test('category portal dismissal and completed original downloads request route resume without Home navigation', async () => {
+  const h=harness({evaluate:async()=> 'true'}); const {home}=h;
+  home.tab=1; home.portalOpen=true;home.portalControl.dismiss=async()=>{};
+  await home.closePortal();assert.equal(home.categoryResumeKey,1);assert.equal(h.routes.length,0);
+  home.selected=wallpaper('category-result');
+  home.originalSource={resolve:async()=>({matched:true}),requestWebsiteDownload:async()=>true,
+    waitDownload:async()=>({state:'completed',path:'/files/category.png'}),
+    restoreCatalog:async()=>assert.fail('分类 owns its route')};
+  await home.openOriginal();
+  assert.equal(home.categoryResumeKey,2);assert.equal(h.routes.length,0);assert.equal(h.timers.size,0);
+});
+
+test('local MP4 download records open native video directly without HD image preview or official navigation', () => {
+  for (const record of [
+    {name:'壁纸视频.mp4',path:'/data/storage/el2/base/files/video.mp4',size:321},
+    {name:'壁纸视频.MP4',path:'/data/storage/el2/base/files/VIDEO.MP4',size:654}
+  ]) {
+    const h=harness(); const {home}=h; home.filePreview='';home.tab=2;home.videoOpen=false;
+    home.selectedVideoPoster='previous network poster';home.selectedVideoPageUrl='https://qishuibizhi.com/category?kind=video&channel=phone&sort=recommend';home.previewDownload(record);
+    assert.equal(home.videoOpen,true);assert.equal(home.selectedVideoSource,`file://${record.path}`);
+    assert.equal(home.selectedVideoTitle,record.name);assert.equal(home.selectedVideoPoster,'');assert.equal(home.selectedVideoPageUrl,'');
+    assert.equal(home.filePreview,'');assert.equal(home.portalOpen,false);
+    assert.equal(h.scripts.length,0);assert.equal(h.routes.length,0);
+    assert.equal(home.onBackPress(),true);assert.equal(home.videoOpen,false);assert.equal(home.tab,2);
+  }
+  const {home}=harness();home.videoOpen=false;
+  home.previewDownload({name:'原图.png',path:'/files/image.png',size:123});
+  assert.equal(home.filePreview,'/files/image.png');assert.equal(home.filePreviewName,'原图.png');
+  assert.equal(home.filePreviewSize,123);assert.equal(home.videoOpen,false);
+});
+
+test('both navigation implementations expose 分类 while 我的 owns the counted local favorites entry', () => {
+  const immersive=readFileSync(new URL('../entry/src/main/ets/components/ImmersiveNavigation.ets',import.meta.url),'utf8');
+  for(const text of [source,immersive])assert.match(text,/NavigationItem\(1, '分类', \$r\('sys.symbol.square_grid_2x2'\)\)/);
+  assert.match(source,/Text\('本地收藏'\)[\s\S]*?favorites\.length[\s\S]*?favoritesOpen = true/);
+  assert.match(source,/WaterFlow\(\{ scroller: this\.isFavorites\(\) \? this\.favoritesScroller : this\.catalogScroller\(\)/);
 });

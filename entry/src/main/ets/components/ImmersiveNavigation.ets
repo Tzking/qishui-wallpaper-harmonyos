@@ -41,7 +41,7 @@ struct ImmersiveNavigationView {
       }.tabBar(this.NavigationItem(0, '发现', $r('sys.symbol.square_grid_2x2')))
       TabContent() {
         if (this.options.index === 1) { this.pageContent() }
-      }.tabBar(this.NavigationItem(1, '收藏', $r('sys.symbol.heart')))
+      }.tabBar(this.NavigationItem(1, '分类', $r('sys.symbol.square_grid_2x2')))
       TabContent() {
         if (this.options.index === 2) { this.pageContent() }
       }.tabBar(this.NavigationItem(2, '下载', $r('sys.symbol.arrow_down_circle')))

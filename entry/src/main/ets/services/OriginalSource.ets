@@ -150,6 +150,36 @@ export class OriginalSource {
     })()`;
   }
 
+  static categoryRouteReadyScript(expectedUrl: string): string {
+    return `(() => {
+      // qishui-original: category-route-ready
+      try {
+        const expected = new URL(${JSON.stringify(expectedUrl)});
+        const current = new URL(location.href);
+        if (expected.origin !== 'https://qishuibizhi.com' || expected.username || expected.password || expected.hash || expected.pathname !== '/category' || current.href !== expected.href) return false;
+        const allowed = ['kind', 'channel', 'sort', 'tag'];
+        if (Array.from(expected.searchParams.keys()).some(key => !allowed.includes(key) || expected.searchParams.getAll(key).length !== 1)) return false;
+        if (!['image', 'wide', 'brand', 'video'].includes(expected.searchParams.get('kind'))) return false;
+        if (expected.searchParams.has('channel') && !['phone', 'desktop'].includes(expected.searchParams.get('channel'))) return false;
+        if (expected.searchParams.has('sort') && !['recommend', 'latest', 'popular'].includes(expected.searchParams.get('sort'))) return false;
+        const visible = node => {
+          if (!node || !node.isConnected || node.hidden || node.getAttribute('aria-hidden') === 'true' || !node.getClientRects().length) return false;
+          const style = getComputedStyle(node);
+          return style.display !== 'none' && style.visibility !== 'hidden';
+        };
+        const selected = document.querySelector('.gallery-tabs [role="tab"][aria-selected="true"]');
+        if (!visible(selected) || selected.disabled || selected.getAttribute('aria-disabled') === 'true') return false;
+        const feed = document.querySelector('.feed-section');
+        if (!visible(feed)) return false;
+        if (Array.from(document.querySelectorAll('.feed-section[aria-busy="true"], .feed-section [aria-busy="true"], .feed-section .loading-state, .feed-section .feed-loading, .feed-section .loading-spinner')).some(visible)) return false;
+        if (Array.from(document.querySelectorAll('.load-more')).some(node => visible(node) && /加载中/.test(node.textContent || ''))) return false;
+        const cards = Array.from(document.querySelectorAll('.feed-section .wallpaper-card')).some(visible);
+        const empty = Array.from(document.querySelectorAll('.feed-section .feed-empty[role="status"], .feed-section .empty-state[role="status"]')).some(node => visible(node) && /暂无|没有|未找到/.test(node.textContent || ''));
+        return cards || empty;
+      } catch (_) { return false; }
+    })()`;
+  }
+
   private async evaluate(control: OriginalBridge, script: string): Promise<string> {
     let timer: number = -1;
     try {
@@ -190,6 +220,7 @@ export class OriginalSource {
     let searched: boolean = false;
     let categoryReady = opened;
     let searchQuery: string = '';
+    const categoryRoute = /^https:\/\/(?:www\.)?qishuibizhi\.com\/category(?:[?#]|$)/i.test(item.url);
     if (!opened) {
       const search = item.url.match(/^https:\/\/(?:www\.)?qishuibizhi\.com\/search\?(?:[^#]*&)?word=([^&#]*)/i);
       if (search) {
@@ -205,12 +236,16 @@ export class OriginalSource {
         if (searchQuery) {
           categoryReady = await this.evaluate(control, SiteSearch.prepareScript(searchQuery)) === 'true';
           if (generation !== this.generation) { throw new Error('已取消原图查找'); }
+        } else if (categoryRoute) {
+          // Navigation is asynchronous: do not page or open cards in the old document.
+          categoryReady = await this.evaluate(control, OriginalSource.categoryRouteReadyScript(item.url)) === 'true';
+          if (generation !== this.generation) { throw new Error('已取消原图查找'); }
         } else if (!categoryReady) {
           const category = ['手机壁纸', '电脑壁纸', '头像'].includes(item.category) ? item.category : '手机壁纸';
           categoryReady = await this.evaluate(control, SiteCatalog.categoryScript(category)) === 'true';
           if (generation !== this.generation) { throw new Error('已取消原图查找'); }
         }
-        opened = await this.evaluate(control, OriginalSource.openScript(item.thumbnail)) === 'true';
+        opened = (!categoryRoute || categoryReady) && await this.evaluate(control, OriginalSource.openScript(item.thumbnail)) === 'true';
         if (generation !== this.generation) { throw new Error('已取消原图查找'); }
         if (opened) { openedAt = Date.now(); }
         if (!opened && !searched && pages >= 3 && item.title.trim().length > 1) {

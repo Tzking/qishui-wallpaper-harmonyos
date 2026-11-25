@@ -71,7 +71,7 @@ test('streams exact observed full URL unchanged, writes bytes unchanged and atom
   const request = state.requests[0];
   assert.equal(request.url, address);
   assert.deepEqual(Object.keys(request.settings.header), ['Accept', 'User-Agent']);
-  assert.equal(request.settings.header['User-Agent'], 'QishuiWallpaper/2.2.6 (HarmonyOS; original-download)');
+  assert.equal(request.settings.header['User-Agent'], 'QishuiWallpaper/2.3.0 (HarmonyOS; original-download)');
   assert.equal(request.settings.usingCache, false);
   assert.equal(request.settings.connectTimeout, 10000);
   assert.equal(request.settings.readTimeout, 20000);

@@ -21,6 +21,7 @@ export struct DownloadManager {
   private foreground(): string { return this.dark ? '#F3F5F8' : '#182230'; }
   private secondary(): string { return this.dark ? '#A7B0BE' : '#697586'; }
   private accentWash(): string { return `#${this.dark ? '26' : '14'}${this.accentColor.slice(1)}`; }
+  private isVideo(record: DownloadRecord): boolean { return /\.mp4$/i.test(record.name) || /\.mp4$/i.test(record.path); }
 
   private recordsChanged(): void {
     const available = this.records.map((record: DownloadRecord) => record.path);
@@ -83,7 +84,13 @@ export struct DownloadManager {
             .fontSize(25).fontColor(this.selected.includes(record.path) ? this.accentColor : this.secondary())
             .width(28).textAlign(TextAlign.Center)
         }
-        Image(`file://${record.path}`).width(58).height(70).objectFit(ImageFit.Cover).borderRadius(10)
+        if (this.isVideo(record)) {
+          Text('视频').width(58).height(70).textAlign(TextAlign.Center).fontSize(13)
+            .fontColor(this.accentColor).backgroundColor(this.dark ? '#202A38' : '#F1F4F8')
+            .borderRadius(10).border({ width: 1, color: this.accentColor })
+        } else {
+          Image(`file://${record.path}`).width(58).height(70).objectFit(ImageFit.Cover).borderRadius(10)
+        }
         Column({ space: 7 }) {
           Text(record.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.foreground())
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')

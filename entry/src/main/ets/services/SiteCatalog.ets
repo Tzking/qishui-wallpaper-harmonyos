@@ -1,11 +1,15 @@
-// Extract only public, rendered page content. No network, module execution, or page mutation.
+// Read public rendered content only; channel preparation clicks the public tab.
+// Bridge-owned DOM attributes track a pending channel without reading site internals.
 // Cards without a public detail URL retain their actual source page. The native UI
 // opens the matching card in the same live Web session instead of inventing routes.
 export class SiteCatalog {
-  static extractionScript(): string {
+  static extractionScript(expectedCategory?: string): string {
     return `(() => {
-      const empty = () => JSON.stringify({ items: [], hasMore: false });
-      if (location.protocol !== 'https:' || location.hostname !== 'qishuibizhi.com') return empty();
+      const expected = ${JSON.stringify(expectedCategory || '')};
+      const rejected = () => JSON.stringify({ items: [], hasMore: false, matched: false, loading: false, empty: false });
+      const page = new URL(location.href);
+      if (page.origin !== 'https://qishuibizhi.com' || page.username || page.password) return rejected();
+      if (expected && page.pathname !== '/') return rejected();
       const clean = value => String(value || '').replace(/\\s+/g, ' ').trim();
       const visible = node => {
         if (!node || !node.isConnected || node.hidden || node.getAttribute('aria-hidden') === 'true') return false;
@@ -37,6 +41,8 @@ export class SiteCatalog {
       };
       const selected = document.querySelector('.home-tabs button[role="tab"][aria-selected="true"], .gallery-tabs [aria-selected="true"], .gallery-tabs .active, .home-tabs .active, .gallery-tabs button.active');
       const defaultCategory = clean(selected && selected.textContent);
+      if (expected && (!selected || !visible(selected) || defaultCategory !== expected)) return rejected();
+      const loading = expected && Array.from(document.querySelectorAll('.feed-section[aria-busy="true"], .feed-grid[aria-busy="true"], .feed-initial-loading[aria-busy="true"], .load-more[aria-busy="true"]')).some(visible);
       let cards = Array.from(document.querySelectorAll('.wallpaper-card'));
       if (!cards.length) cards = Array.from(document.querySelectorAll('.wallpaper-grid img, .feed-grid img, .feed-masonry img')).map(img => img.closest('article, a[href], [role="listitem"]') || img.parentElement);
       const items = [];
@@ -66,7 +72,18 @@ export class SiteCatalog {
         if (items.length >= 300) break;
       }
       const more = Array.from(document.querySelectorAll('.load-more, button, a[rel="next"]')).find(node => visible(node) && (node.matches('.load-more, a[rel="next"]') || /加载更多|下一页|更多壁纸/.test(clean(node.textContent))) && !node.disabled && node.getAttribute('aria-disabled') !== 'true' && !/没有更多|已到底|全部加载|暂无更多/.test(clean(node.textContent)));
-      return JSON.stringify({ items, hasMore: Boolean(more) });
+      if (!expected) return JSON.stringify({ items, hasMore: Boolean(more) });
+      const emptyNode = Array.from(document.querySelectorAll('.feed-section .feed-empty[role="status"], .feed-section .empty-state[role="status"]')).some(node => visible(node) && /暂无|没有|未找到/.test(clean(node.textContent)));
+      const root = document.documentElement;
+      const fingerprint = Array.from(document.querySelectorAll('.wallpaper-card img')).map(image => image.currentSrc || image.getAttribute('src') || '').join('|');
+      const pending = root && root.getAttribute('data-qishui-pending-category') === expected;
+      const unchanged = pending && root.getAttribute('data-qishui-before-cards') === fingerprint;
+      const waiting = Boolean(loading || (unchanged && !emptyNode));
+      if (pending && !waiting && (items.length > 0 || emptyNode)) {
+        root.removeAttribute('data-qishui-pending-category');
+        root.removeAttribute('data-qishui-before-cards');
+      }
+      return JSON.stringify({ items: waiting ? [] : items, hasMore: Boolean(more), matched: true, loading: waiting, empty: !waiting && emptyNode && !cards.some(visible) && items.length === 0 });
     })()`;
   }
 
@@ -76,11 +93,19 @@ export class SiteCatalog {
       return 'false';
     }
     return `(() => {
-      if (location.protocol !== 'https:' || location.hostname !== 'qishuibizhi.com') return false;
+      const page = new URL(location.href);
+      if (page.origin !== 'https://qishuibizhi.com' || page.username || page.password || page.pathname !== '/') return false;
       const name = ${JSON.stringify(name)};
       const button = Array.from(document.querySelectorAll('.home-tabs button[role="tab"]')).find(node => node.textContent.trim() === name);
-      if (!button || button.disabled) return false;
+      if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true' || !button.isConnected || button.hidden || button.getAttribute('aria-hidden') === 'true' || button.getClientRects().length === 0 || getComputedStyle(button).display === 'none' || getComputedStyle(button).visibility === 'hidden') return false;
       if (button.getAttribute('aria-selected') === 'true') return true;
+      // Public DOM markers belong only to this bridge. Keep old cards out of the
+      // new channel until their rendered image fingerprint changes or explicit empty appears.
+      const root = document.documentElement;
+      if (root) {
+        root.setAttribute('data-qishui-pending-category', name);
+        root.setAttribute('data-qishui-before-cards', Array.from(document.querySelectorAll('.wallpaper-card img')).map(image => image.currentSrc || image.getAttribute('src') || '').join('|'));
+      }
       button.click();
       return true;
     })()`;
@@ -89,7 +114,8 @@ export class SiteCatalog {
   // Open a public card's normal preview in the same live session.
   static openCardScript(thumbnail: string): string {
     return `(() => {
-      if (location.protocol !== 'https:' || location.hostname !== 'qishuibizhi.com') return false;
+      const page = new URL(location.href);
+      if (page.origin !== 'https://qishuibizhi.com' || page.username || page.password) return false;
       const target = ${JSON.stringify(thumbnail)};
       const image = Array.from(document.querySelectorAll('.wallpaper-card img, .wallpaper-grid img, .feed-grid img, .feed-masonry img'))
         .find(node => (node.currentSrc || node.src) === target);
@@ -104,7 +130,8 @@ export class SiteCatalog {
 
   static closeCardScript(): string {
     return `(() => {
-      if (location.protocol !== 'https:' || location.hostname !== 'qishuibizhi.com') return false;
+      const page = new URL(location.href);
+      if (page.origin !== 'https://qishuibizhi.com' || page.username || page.password) return false;
       const dialog = document.querySelector('dialog.detail-modal[open]');
       if (!dialog) return false;
       const button = dialog.querySelector('button[aria-label*="关闭"], button[title*="关闭"], .modal-close, .close-button');
@@ -117,7 +144,8 @@ export class SiteCatalog {
   // The site observes its public bottom sentinel through normal document scrolling.
   static loadMoreScript(): string {
     return `(() => {
-      if (location.protocol !== 'https:' || location.hostname !== 'qishuibizhi.com') return false;
+      const page = new URL(location.href);
+      if (page.origin !== 'https://qishuibizhi.com' || page.username || page.password) return false;
       const root = document.scrollingElement;
       if (!root) return false;
       root.scrollTop = root.scrollHeight;

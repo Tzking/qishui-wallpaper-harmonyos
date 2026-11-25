@@ -134,6 +134,52 @@ test('busy deletion blocks toggles, cancel and duplicate execution until settled
   await pending;
 });
 
+test('MP4 rows use a static video label instead of decoding media with Image', () => {
+  const { manager } = managerHarness(async () => { throw new Error('must not delete'); });
+  assert.equal(manager.isVideo({name:'clip.MP4',path:'/mock/opaque'}),true);
+  assert.equal(manager.isVideo({name:'saved file',path:'/mock/clip.mp4'}),true);
+  assert.equal(manager.isVideo(record('/mock/photo.jpg')),false);
+  assert.equal(manager.isVideo(record('/mock/clip.mp4.jpg')),false);
+  const mediaBranch = managerSource.match(/if \(this\.isVideo\(record\)\) \{([\s\S]*?)\} else \{([\s\S]*?)\n        \}/);
+  assert.ok(mediaBranch, 'video and image thumbnail branches stay separate');
+  assert.match(mediaBranch[1], /Text\('视频'\)/);
+  assert.doesNotMatch(mediaBranch[1], /Image\(|Video\(/);
+  assert.match(mediaBranch[2], /Image\(`file:\/\/\$\{record\.path\}`\)/);
+  assert.match(managerSource, /else \{ this\.onPreview\(record\); \}/);
+});
+
+test('local MP4 preview loads without website resolution and exposes no download or official actions', async () => {
+  let resolves = 0;
+  let requests = 0;
+  class VideoService {
+    cancel() {}
+    static isPublicSource() { return false; }
+    async resolve() { resolves++; throw new Error('local preview must not read website'); }
+    async requestDownload() { requests++; throw new Error('local preview must not download'); }
+  }
+  const Preview = component('NativeVideoPreview', '  build()', {
+    VideoController: class { pause() {} stop() {} },
+    SiteVideo: VideoService,
+    OriginalSource: class { cancel() {} }
+  });
+  const preview = new Preview();
+  preview.source = 'file:///mock/clip.mp4';
+  preview.poster = '';
+  await preview.load();
+  assert.equal(preview.playbackSource,preview.source);
+  assert.match(preview.status,/本地视频/);
+  assert.equal(preview.failed,false);
+  assert.equal(preview.websiteActions(),false);
+  await preview.download();
+  assert.equal(resolves,0); assert.equal(requests,0);
+  preview.poster = 'https://example.test/poster.jpg';
+  assert.equal(preview.websiteActions(),false, 'local source remains playback-only even with an image');
+  const previewSource = readFileSync(new URL('../entry/src/main/ets/components/NativeVideoPreview.ets', import.meta.url),'utf8');
+  const actionBlock = previewSource.slice(previewSource.indexOf('        if (this.websiteActions())'));
+  assert.match(actionBlock,/Button\(this\.busy \? '正在下载…' : '下载视频'\)/);
+  assert.match(actionBlock,/Button\('打开官网'\)/);
+});
+
 test('preview clamps pan to fitted original bounds and resets transforms when source changes', () => {
   const Preview = component('HdImagePreview', '  build()');
   const preview = new Preview();
