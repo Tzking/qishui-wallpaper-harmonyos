@@ -1,6 +1,39 @@
 # 第二版验证记录
 
-记录起始日期：2026-11-24（Asia/Hong_Kong）。当前版本：2.2.2 / versionCode 2002002；包名：`com.qishui.wallpaper`。下文保留 2.0.0–2.2.1 的历史证据，不能据此认定 2.2.2 已完成真机验收。
+记录起始日期：2026-11-24（Asia/Hong_Kong）。当前版本：2.2.3 / versionCode 2002003；包名：`com.qishui.wallpaper`。下文保留 2.0.0–2.2.2 的历史证据，不能据此认定 2.2.3 已完成真机验收。
+
+## 2.2.3 账号与下载链路修复（2026-11-25）
+
+导航底边距由 safeBottom + 20vp 调至 +35vp，即相对 2.2.2 再上移 15vp；54vp 高度不变，footer 从 safeBottom + 91vp 调至 +106vp，保持 17vp 净空。卡片使用外层 TopEnd、内层 BottomStart 的嵌套 Stack，使尺寸标签实际位于预览图左下角；收藏位于右上角。没有把 Text.align 当成父容器定位，尺寸标签不写入文件。
+
+### 登录证据和修复
+
+412px 官网公开 DOM 中，桌面 header 账号链接 display:none，移动副本只在菜单打开时存在。旧脚本在菜单关闭时稳定返回 unknown。修复后在真实 Edge 执行生成脚本，412px 菜单关闭/打开/再次关闭、1024px 菜单关闭均返回 guest。响应式例外限定可见 header + 可见菜单开关 + 精确直系账号节点及官方链接/语义；隐藏祖先、缺失标记和矛盾证据继续返回 unknown。
+
+Home.openAccount 保存登录 URL；WebPortal 的 prop watcher 与 control.navigate 共用 requestNavigation，在未附着时保留最后合法目标，主 onControllerAttached 绑定下载委托后调用 loadUrl 并清空目标。popup attach 不消费、重复 attach 不重放、销毁后不重放。网站服务可见时每 2 秒检查公共账号 DOM，120 秒截止；SPA history 更新重启观察并失效旧读，隐藏/销毁清定时器，避免旧 guest 覆盖新状态。重复或嵌套 windowNew 显式 setWebController(null)，而非留下未绑定 handler。
+
+### APK 与下载证据
+
+用户提供 APK 确认为 com.ruoshui.qs 1.5.9 (15900)，爱加密壳使业务方法静态指令只剩 return-void/零填充。可确认账户 token/手机号模型、独立 thumbUrl/largeUrl、下载记录与额度文案；不能确认认证头、密码处理或请求签名。未实现猜测的 Android 登录协议；未复制内置密钥；未使用 Python。详情及公开证据见 [研究结论](APK-AND-WEBSITE-ANALYSIS.md)。
+
+官网正常桌面点击首次下载只需一次：security/request 200 → CDN GET 200 → Blob 浏览器下载事件。公开移动代码还有准备后“下载文件”分支。请求使用官网安全封装，裸 fetch(ticket) 不等价于正常按钮。本版回退最多点击一次首次动作，再检查文件按钮，防止重复计次；提交不视为落盘，完成由真实下载服务/委托确认。SDK 和官方文档没有明确说明 Blob 支持边界，需设备测试，不能以 Edge 成功代替 ArkWeb。
+
+公开原图定位不再等待 WebView 解码成功。仍核对当前壁纸、明确 full-image URL、可见性与有效站点尺寸；已解码时核验自然尺寸。pending 切图使用新 src，避免前一张残留 currentSrc。两个官网公开链接以应用 UA、不带 Cookie/Referer/Authorization 正常 GET 均 HTTP200：
+
+| 图片 | 站点/自然尺寸 | 响应 MIME / 实际魔数 | 字节 |
+| --- | --- | --- | ---: |
+| [V2S12W2XTmOn7D7.jpeg](https://a-ho-img.dtstatic.com/uploads/blog_hw/202609/25/V2S12W2XTmOn7D7.jpeg) | 1024 × 2272 | image/jpeg / JPEG | 1,421,218 |
+| [lGSV3d3ZSxQ76Wg.png](https://a-ho-img.dtstatic.com/uploads/blog_hw/202611/25/lGSV3d3ZSxQ76Wg.png) | 1440 × 3200 | image/png / JPEG | 2,279,600 |
+
+第二张证明扩展名/MIME 可能与实际格式不同，现有魔数命名兼容保留。这些是桌面网络证据，不是设备 NetworkKit 结论。
+
+### 最终验证与设备待验收
+
+完整九组 **133/133 回归通过，0 失败，约 3.662 秒**：13 持久化、6 数据源、11 公开图片、23 账号、8 导航、12 原图文件、30 原图来源与 Home 集成、9 搜索、21 Home 搜索。测试执行实际去类型 ArkTS 方法与生成脚本；SDK、DOM、ArkUI 和时钟部分为模拟。新增未附着意图/实际 attached 回调、responsive 与隐藏祖先、SPA 旧读隔离与观察截止、pending URL/残留 currentSrc、桌面初次动作只点击一次、移动延迟文件按钮等测试。
+
+最终构建退出 0，BUILD SUCCESSFUL in 6 s 964 ms，ArkTS、HAP 与 PackingCheck 通过。保留已有 API 兼容性、异常处理、deprecated 和 unsigned 签名警告。包名/vendor、存储目录和现有设置保持兼容。
+
+未安装、卸载或清理设备。用户需用原签名覆盖安装并验收：导航再上移及末项无遮挡；普通/紧凑/详情的左下尺寸和右上收藏；冷启动立刻进入登录、真实验证码/登录、返回原生页/刷新/重启账号；公开与旧收藏原图、官网权限反馈、Blob 委托、下载页与系统导出。没有真实账户、目标设备 Blob 委托或本版像素布局的完成结论。
 
 ## 2.2.2 鸿蒙蓝与图上尺寸（2026-11-25）
 

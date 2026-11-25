@@ -28,6 +28,10 @@ export struct WebPortal {
   @Prop @Watch('updateUrl') url: string = HOME_URL;
   @Prop accentColor: string = '#0A59F7';
   @Prop dark: boolean = false;
+  @Prop @Watch('serviceVisibilityChanged') serviceVisible: boolean = false;
+  private accountPollTimer: number = -1;
+  private accountPollEpoch: number = 0;
+  private accountPollUntil: number = 0;
   control: PortalControl = new PortalControl();
   onClose: () => void = () => {};
   onDownloaded: () => void = () => {};
@@ -43,6 +47,7 @@ export struct WebPortal {
   private popupHandler?: ControllerHandler;
   private downloadDelegate: webview.WebDownloadDelegate = new webview.WebDownloadDelegate();
   private controllerReady: boolean = false;
+  private pendingNavigation: string = '';
   @State private popupOpen: boolean = false;
   @State private pageError: boolean = false;
   @State private progress: number = 0;
@@ -91,17 +96,7 @@ export struct WebPortal {
         }
       }
     };
-    this.control.navigate = (url: string): void => {
-      if (!this.controllerReady || !this.allowedUrl(url)) { return; }
-      try {
-        this.clearPopup();
-        this.invalidateAccount();
-        this.accountLoading = true;
-        this.pageError = false;
-        this.progress = 0;
-        this.controller.loadUrl(url);
-      } catch (_) { this.pageError = true; }
-    };
+    this.control.navigate = (url: string): void => { this.requestNavigation(url); };
     this.downloadDelegate.onBeforeDownload((item: webview.WebDownloadItem) => {
       try {
         item.start(`${DownloadStore.createPath(this.context(), item.getSuggestedFileName())}.part`);
@@ -141,9 +136,11 @@ export struct WebPortal {
       this.downloadStatus = '下载失败，请在网站中重新下载';
       this.toast(this.downloadStatus);
     });
+    this.serviceVisibilityChanged();
   }
 
   aboutToDisappear(): void {
+    this.stopAccountObservation();
     this.control.onBack = () => false;
     this.control.dismiss = () => Promise.resolve();
     this.control.evaluate = (script: string): Promise<string> => Promise.resolve('');
@@ -154,6 +151,7 @@ export struct WebPortal {
     this.control.refreshAccount = () => Promise.resolve(new AccountProfile());
     this.invalidateAccount();
     this.controllerReady = false;
+    this.pendingNavigation = '';
     this.popupHandler = undefined;
   }
 
@@ -166,27 +164,91 @@ export struct WebPortal {
   }
 
   private updateUrl(): void {
-    if (!this.controllerReady) {
-      return;
-    }
     if (!this.allowedUrl(this.url)) {
       this.toast('暂不支持打开此类型链接');
       return;
     }
+    this.requestNavigation(this.url);
+  }
+
+  private requestNavigation(url: string): void {
+    if (!this.allowedUrl(url)) { return; }
+    if (!this.controllerReady) {
+      this.pendingNavigation = url;
+      return;
+    }
+    this.pendingNavigation = '';
     this.clearPopup();
     this.invalidateAccount();
     this.accountLoading = true;
     this.pageError = false;
+    this.progress = 0;
     try {
-      this.controller.loadUrl(this.url);
+      this.controller.loadUrl(url);
     } catch (_) {
       this.pageError = true;
       this.progress = 100;
     }
   }
 
+  private attachController(controller: webview.WebviewController, isPopup: boolean): void {
+    controller.setDownloadDelegate(this.downloadDelegate);
+    if (isPopup) {
+      this.popupHandler?.setWebController(controller);
+      return;
+    }
+    this.controllerReady = true;
+    if (this.pendingNavigation) { this.requestNavigation(this.pendingNavigation); }
+  }
+
   private activeController(): webview.WebviewController {
     return this.popupOpen ? this.popupController : this.controller;
+  }
+
+  private stopAccountObservation(): void {
+    this.accountPollEpoch++;
+    if (this.accountPollTimer !== -1) { clearTimeout(this.accountPollTimer); }
+    this.accountPollTimer = -1;
+  }
+
+  private serviceVisibilityChanged(): void {
+    this.stopAccountObservation();
+    this.invalidateAccount();
+    if (!this.serviceVisible || this.closing) { return; }
+    this.accountPollUntil = Date.now() + 120000;
+    this.scheduleAccountObservation(this.accountPollEpoch);
+  }
+
+  private scheduleAccountObservation(epoch: number): void {
+    if (!this.serviceVisible || this.closing || epoch !== this.accountPollEpoch ||
+      Date.now() >= this.accountPollUntil) { return; }
+    this.accountPollTimer = setTimeout(async () => {
+      this.accountPollTimer = -1;
+      if (!this.serviceVisible || this.closing || epoch !== this.accountPollEpoch ||
+        Date.now() >= this.accountPollUntil) { return; }
+      if (this.controllerReady && !this.accountLoading) { await this.refreshAccount(); }
+      if (epoch === this.accountPollEpoch) { this.scheduleAccountObservation(epoch); }
+    }, 2000);
+  }
+
+  private openPopup(handler: ControllerHandler, isPopup: boolean): void {
+    if (isPopup || this.popupOpen || this.popupHandler) {
+      handler.setWebController(null);
+      return;
+    }
+    this.popupController = new webview.WebviewController();
+    this.popupHandler = handler;
+    this.pageError = false;
+    this.progress = 0;
+    this.popupOpen = true;
+    this.invalidateAccount();
+  }
+
+  private historyChanged(isPopup: boolean): void {
+    if (!this.serviceVisible || this.closing || isPopup !== this.popupOpen) { return; }
+    // A same-document navigation does not fire pageEnd. Discard reads started
+    // before the route change, then observe late React account hydration too.
+    this.serviceVisibilityChanged();
   }
 
   private invalidateAccount(): void {
@@ -368,23 +430,10 @@ export struct WebPortal {
       .forceDarkAccess(this.dark)
       .multiWindowAccess(!isPopup)
       .allowWindowOpenMethod(false)
-      .onControllerAttached(() => {
-        controller.setDownloadDelegate(this.downloadDelegate);
-        if (isPopup) {
-          this.popupHandler?.setWebController(controller);
-        } else {
-          this.controllerReady = true;
-        }
-      })
+      .onControllerAttached(() => { this.attachController(controller, isPopup); })
+      .onRefreshAccessedHistory(() => { this.historyChanged(isPopup); })
       .onWindowNew((event) => {
-        if (event && !isPopup) {
-          this.popupController = new webview.WebviewController();
-          this.popupHandler = event.handler;
-          this.pageError = false;
-          this.progress = 0;
-          this.popupOpen = true;
-          this.invalidateAccount();
-        }
+        if (event) { this.openPopup(event.handler, isPopup); }
       })
       .onWindowExit(() => {
         if (isPopup) {

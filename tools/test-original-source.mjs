@@ -73,10 +73,28 @@ test('unknown query values remain part of public image identity',()=>{
  const result=JSON.parse(dom({noThumb:true,full:{src:other,currentSrc:other}}).run(OriginalSource.inspectScript(target)));
  assert.equal(result.matched,false);assert.equal(result.url,'');
 });
-test('mismatched natural dimensions, unloaded and hidden images never become originals',()=>{
-  for(const options of [{full:{naturalWidth:400,naturalHeight:711}},{full:{complete:false}},{hidden:true}]) {
+test('mismatched decoded dimensions and hidden images never become originals',()=>{
+  for(const options of [{full:{naturalWidth:400,naturalHeight:711}},{hidden:true}]) {
     const result=JSON.parse(dom(options).run(OriginalSource.inspectScript(thumb)));
     assert.equal(result.matched,true); assert.equal(result.url,'');
+  }
+});
+test('explicit full-image URL can start native download before browser decoding completes',()=>{
+  const page=dom({filmstrip:true,full:{complete:false,naturalWidth:0,naturalHeight:0}});
+  assert.deepEqual(JSON.parse(page.run(OriginalSource.inspectScript(thumb))),{url:fullUrl,matched:true});
+});
+test('pending slide uses its newly assigned full src rather than the previous currentSrc',()=>{
+  const page=dom({filmstrip:true,full:{complete:false,naturalWidth:0,naturalHeight:0,src:fullUrl,currentSrc:'https://cdn.example.test/previous.jpeg'}});
+  assert.equal(JSON.parse(page.run(OriginalSource.inspectScript(thumb))).url,fullUrl);
+});
+test('pending images still require matching identity, metadata and an explicit full source',()=>{
+  for(const options of [
+    {filmstrip:true,stripSrc:'https://cdn.example.test/different.jpeg'},
+    {meta:'分辨率未知'},
+    {full:{src:'',currentSrc:''}}
+  ]) {
+    const page=dom({...options,full:{complete:false,naturalWidth:0,naturalHeight:0,...options.full}});
+    assert.equal(JSON.parse(page.run(OriginalSource.inspectScript(thumb))).url,'');
   }
 });
 test('unrelated displayed image and credentialed or signed media are rejected',()=>{
@@ -94,6 +112,23 @@ test('nested action script runs and chooses download file instead of share',()=>
   const prepare=dom();assert.equal(prepare.run(OriginalSource.actionScript(thumb)),'preparing');assert.deepEqual(prepare.clicks,['下载壁纸']);
   const shareOnly=dom({primary:'分享'});assert.equal(shareOnly.run(OriginalSource.actionScript(thumb)),'action');assert.deepEqual(shareOnly.clicks,[]);
   const wrong=dom({noThumb:true,full:{currentSrc:'https://cdn.example.test/other.jpeg'}});assert.equal(wrong.run(OriginalSource.actionScript(thumb)),'unmatched');assert.deepEqual(wrong.clicks,[]);
+});
+test('website fallback submits the primary only once while waiting for a mobile file option',async()=>{
+  const {service}=runtime();let calls=0;const clicks=[];
+  const bridge={evaluate:async script=>{calls++;const page=dom({ready:calls>=4});const value=page.run(script);clicks.push(...page.clicks);return String(value);}};
+  assert.equal(await service.requestWebsiteDownload(bridge,{thumbnail:thumb}),true);
+  assert.deepEqual(clicks,['下载壁纸','下载文件']);
+  assert.equal(calls,4);
+});
+test('desktop immediate blob flow never retries the quota-bearing primary action',async()=>{
+  const {service,now}=runtime();const page=dom();let calls=0;
+  assert.equal(await service.requestWebsiteDownload({evaluate:async script=>{calls++;return String(page.run(script));}},{thumbnail:thumb}),true);
+  assert.deepEqual(page.clicks,['下载壁纸']);assert.equal(calls,12);assert.ok(now()<=3400);
+});
+test('unmatched website flow cannot submit a download',async()=>{
+  const {service}=runtime();const page=dom({filmstrip:true,stripSrc:'https://cdn.example.test/different.jpeg'});
+  assert.equal(await service.requestWebsiteDownload({evaluate:async script=>String(page.run(script))},{thumbnail:thumb}),false);
+  assert.deepEqual(page.clicks,[]);
 });
 test('resolve handles ArkWeb double JSON encoding and already opened original',async()=>{
   const {service}=runtime(); const expected={url:fullUrl,matched:true};

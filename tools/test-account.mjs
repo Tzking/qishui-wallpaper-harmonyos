@@ -10,12 +10,12 @@ const root = '../entry/src/main/ets/';
 const model = readFileSync(new URL(`${root}models/AccountProfile.ets`, import.meta.url), 'utf8');
 const service = readFileSync(new URL(`${root}services/SiteAccount.ets`, import.meta.url), 'utf8');
 const portal = readFileSync(new URL(`${root}components/WebPortal.ets`, import.meta.url), 'utf8');
-const methods = portal.slice(portal.indexOf('  private activeController()'), portal.indexOf('  private back()'));
+const methods = portal.slice(portal.indexOf('  aboutToAppear()'), portal.indexOf('  private back()'));
 const source = `${model}\n${service}\nclass PortalHarness {\n${methods}\n}`
   .replace(/^import\s+.*?;\s*$/gm, '').replace(/\bexport\s+(?=class\b)/g, '');
 const js = stripTypeScriptTypes(source, { mode: 'transform', sourceUrl: 'qishui-account.ts' });
 const { SiteAccount, AccountProfile, PortalHarness } = new Function('webview', `${js}\nreturn { SiteAccount, AccountProfile, PortalHarness };`)(
-  { WebCookieManager: { saveCookieAsync: async () => {} } });
+  { WebCookieManager: { saveCookieAsync: async () => {} }, WebviewController: class {} });
 const origin = 'https://qishuibizhi.com';
 const signed = { origin, status: 'signedIn', evidence: 'public-header-user', displayName: '壁纸用户', avatar: `${origin}/avatar.png`, profileUrl: `${origin}/me` };
 const guest = { origin, status: 'guest', evidence: 'public-header-login' };
@@ -24,6 +24,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
 function anchor({ name = '', href = '/me', label = `${name} 的个人主页`, text = '', visible = true, image = '' } = {}) {
   return {
     textContent: text,
+    matches: () => false,
     getClientRects: () => visible ? [{}] : [],
     getAttribute: key => ({ title: name, 'aria-label': label, href })[key] ?? null,
     querySelector: selector => selector === 'img' && image ? { getAttribute: () => image } : null
@@ -42,9 +43,42 @@ function execute({ guests = [], accounts = [], pageOrigin = origin, fail = false
     Object.defineProperty(document, property, { get() { throw new Error(`Sensitive read: ${property}`); } });
   }
   const context = { document, location: { origin: pageOrigin, href: `${pageOrigin}/` }, URL,
-    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) };
+    getComputedStyle: node => ({ display: 'block', visibility: 'visible', opacity: '1', ...node.style }) };
   return SiteAccount.normalize(vm.runInNewContext(SiteAccount.buildAccountScript(), context, { timeout: 1000 }));
 }
+
+function responsiveAnchor({ name = '', hidden = false, toggleVisible = true, transparent = false, ancestorHidden = false } = {}) {
+  const node = anchor({ name, text: name ? '' : '登录', href: name ? '/me' : '/account/login?tab=1', visible: false });
+  const toggle = anchor({ visible: toggleVisible });
+  const header = anchor();
+  const inner = anchor();
+  header.querySelector = () => toggle;
+  inner.parentElement = header;
+  inner.style = { display: ancestorHidden ? 'none' : 'block' };
+  node.parentElement = inner;
+  node.hidden = hidden;
+  node.style = { display: 'none', opacity: transparent ? '0' : '1' };
+  node.matches = selector => selector === 'header.header > .header-inner > a.header-account:not(.is-mobile)';
+  node.closest = () => header;
+  return node;
+}
+
+test('responsive public desktop header remains usable with mobile menu closed', () => {
+  assert.equal(execute({ guests: [responsiveAnchor()] }).status, 'guest');
+  assert.equal(execute({ accounts: [responsiveAnchor({ name: '移动用户' })] }).displayName, '移动用户');
+  for (const options of [{ hidden: true }, { toggleVisible: false }, { transparent: true }, { ancestorHidden: true }]) {
+    assert.equal(execute({ guests: [responsiveAnchor(options)] }).status, 'unknown');
+    assert.equal(execute({ accounts: [responsiveAnchor({ ...options, name: '隐藏用户' })] }).status, 'unknown');
+  }
+  assert.equal(execute({ guests: [responsiveAnchor()], accounts: [anchor({ name: '矛盾用户' })] }).status, 'unknown');
+  const transparentAncestor = anchor({ name: '透明父节点中的用户' });
+  transparentAncestor.parentElement = anchor();
+  transparentAncestor.parentElement.style = { opacity: '0' };
+  assert.equal(execute({ accounts: [transparentAncestor] }).status, 'unknown');
+  const explicitlyHidden = anchor({ name: '伪可见用户' });
+  explicitlyHidden.hidden = true;
+  assert.equal(execute({ accounts: [explicitlyHidden] }).status, 'unknown');
+});
 
 test('explicit visible official login anchor is guest; absent or hidden anchor stays unknown', () => {
   const login = anchor({ href: '/account/login?tab=1', text: '登录' });
@@ -126,6 +160,7 @@ test('normalize handles ArkWeb quoting, malformed and contradictory payloads con
 
 function harness(results) {
   const h = new PortalHarness();
+  Object.assign(h, { accountPollTimer: -1, accountPollEpoch: 0, accountPollUntil: 0, serviceVisible: false });
   let reads = 0;
   h.accountGeneration = 0;
   h.controllerReady = true;
@@ -296,6 +331,125 @@ test('dismiss reads the active account before allowing Home to navigate away', a
   await task;
   assert.equal(dismissed, true);
   assert.deepEqual(h.events, ['signedIn']);
+});
+
+test('duplicate and nested popup requests are explicitly rejected without replacing the active controller', () => {
+  const { h } = harness([signed]);
+  const calls = [];
+  const first = { setWebController: controller => calls.push(['first', controller]) };
+  h.openPopup(first, false);
+  const controller = h.popupController;
+  h.openPopup({ setWebController: controller => calls.push(['duplicate', controller]) }, false);
+  h.openPopup({ setWebController: controller => calls.push(['nested', controller]) }, true);
+  assert.equal(h.popupController, controller);
+  assert.equal(h.popupHandler, first);
+  assert.deepEqual(calls, [['duplicate', null], ['nested', null]]);
+});
+
+test('SPA route change invalidates an earlier guest read before publishing the new account', async () => {
+  let release;
+  const { h } = harness([() => new Promise(resolve => { release = resolve; }), signed]);
+  h.serviceVisible = true;
+  const previous = h.refreshAccount();
+  h.historyChanged(false);
+  release(JSON.stringify(guest));
+  assert.equal((await previous).status, 'unknown');
+  assert.equal((await h.refreshAccount()).status, 'signedIn');
+  assert.deepEqual(h.events, ['signedIn']);
+  h.serviceVisible = false;
+  h.serviceVisibilityChanged();
+  assert.equal(h.accountPollTimer, -1);
+});
+
+test('visible SPA observation reads late hydration, stops at its deadline and clears on hide', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const { h, reads } = harness([signed]);
+  h.serviceVisible = true;
+  h.serviceVisibilityChanged();
+  assert.equal(reads(), 0);
+  t.mock.timers.tick(2000);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(reads(), 1);
+  assert.deepEqual(h.events, ['signedIn']);
+  t.mock.timers.setTime(h.accountPollUntil);
+  t.mock.timers.tick(2000);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(reads(), 1, 'The two minute window cannot keep polling');
+  h.serviceVisibilityChanged();
+  h.serviceVisible = false;
+  h.serviceVisibilityChanged();
+  t.mock.timers.tick(3000);
+  assert.equal(reads(), 1, 'Hidden catalog service performs no observation reads');
+  assert.equal(h.accountPollTimer, -1);
+});
+
+test('guest account navigation stores login URL even before a Web controller is attached', () => {
+  const homeSource = readFileSync(new URL(`${root}components/Home.ets`, import.meta.url), 'utf8');
+  const match = /  private openAccount\(\): void \{[\s\S]*?\n  \}/.exec(homeSource);
+  assert.ok(match);
+  const openPortal = /  private openPortal\(url: string\): void \{[\s\S]*?\n  \}/.exec(homeSource);
+  assert.ok(openPortal);
+  const source = stripTypeScriptTypes(`class HomeHarness { ${match[0]} ${openPortal[0]} }`, { mode: 'transform' });
+  const HomeHarness = new Function('SiteAccount', `${source}; return HomeHarness;`)(SiteAccount);
+  const h = new HomeHarness();
+  Object.assign(h, { account: { status: 'guest' }, originalBusy: false, portalUrl: origin + '/',
+    portalControl: { currentUrl: () => '', navigate() { throw new Error('Web not attached'); } } });
+  h.openAccount();
+  assert.equal(h.portalUrl, SiteAccount.LOGIN_URL);
+  assert.equal(h.portalOpen, true);
+});
+
+function navigationHarness() {
+  const { h } = harness([guest]);
+  const loaded = [];
+  Object.assign(h, { controllerReady: false, pendingNavigation: '', url: origin + '/', control: {},
+    downloadDelegate: Object.fromEntries(['onBeforeDownload', 'onDownloadUpdated', 'onDownloadFinish',
+      'onDownloadFailed'].map(name => [name, () => {}])) });
+  h.controller.loadUrl = url => loaded.push(url);
+  h.controller.setDownloadDelegate = () => {};
+  h.aboutToAppear();
+  const attached = /\.onControllerAttached\(\(\) => \{([\s\S]*?)\}\)/.exec(portal);
+  assert.ok(attached, 'Execute the actual Browser controller-attached callback');
+  return { h, loaded, attach(controller = h.controller, isPopup = false) {
+    new Function('controller', 'isPopup', attached[1]).call(h, controller, isPopup);
+  } };
+}
+
+test('pre-attach URL watcher and control callback both load the saved login intent after actual attachment callback', () => {
+  for (const route of ['prop', 'control']) {
+    const { h, loaded, attach } = navigationHarness();
+    if (route === 'prop') {
+      h.url = SiteAccount.LOGIN_URL;
+      h.updateUrl();
+    } else {
+      h.control.openAccount();
+    }
+    assert.deepEqual(loaded, [], 'No controller API is used before attach');
+    assert.equal(h.pendingNavigation, SiteAccount.LOGIN_URL);
+    attach({ setDownloadDelegate() {} }, true);
+    assert.equal(h.controllerReady, false, 'A popup attach cannot consume the main pending URL');
+    assert.deepEqual(loaded, []);
+    attach();
+    assert.deepEqual(loaded, [SiteAccount.LOGIN_URL]);
+    assert.equal(h.pendingNavigation, '');
+    attach();
+    assert.deepEqual(loaded, [SiteAccount.LOGIN_URL], 'Consumed intent is not replayed');
+  }
+});
+
+test('pending navigation keeps the latest allowed URL and is discarded on disappearance', () => {
+  const { h, loaded, attach } = navigationHarness();
+  h.control.navigate(SiteAccount.LOGIN_URL);
+  h.control.navigate(origin + '/me');
+  h.control.navigate('javascript:alert(1)');
+  attach();
+  assert.deepEqual(loaded, [origin + '/me']);
+  h.controllerReady = false;
+  h.control.navigate(SiteAccount.LOGIN_URL);
+  h.aboutToDisappear();
+  assert.equal(h.pendingNavigation, '');
+  attach();
+  assert.deepEqual(loaded, [origin + '/me']);
 });
 
 test('closing popup reads its account before refreshing the existing main session', async () => {

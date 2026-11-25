@@ -57,14 +57,21 @@ export class OriginalSource {
       const current = selected || indexed;
       result.matched = Boolean(expected && (current ? identity(current.currentSrc || current.src) === expected :
         [full, thumb].some(image => image && identity(image.currentSrc || image.src) === expected)));
-      if (!result.matched || !full || !full.complete || !full.naturalWidth || !full.naturalHeight) return done();
+      // The explicit full-image element supplies the URL even while ArkWeb is
+      // still loading/decoding it. Native HTTP validates the received file;
+      // browser decoding must not be a prerequisite for starting that request.
+      if (!result.matched || !full || !(full.currentSrc || full.src)) return done();
       const style = getComputedStyle(full);
       if (style.display === 'none' || style.visibility === 'hidden' || full.hidden || !full.getClientRects().length) return done();
       const meta = dialog.querySelector('.detail-meta');
       const size = String(meta && meta.textContent || '').match(/(\\d{2,6})\\s*[×xX*]\\s*(\\d{2,6})/);
-      if (!size || Number(size[1]) !== full.naturalWidth || Number(size[2]) !== full.naturalHeight) return done();
+      if (!size || Number(size[1]) <= 0 || Number(size[2]) <= 0) return done();
+      if (full.naturalWidth && full.naturalHeight &&
+        (Number(size[1]) !== full.naturalWidth || Number(size[2]) !== full.naturalHeight)) return done();
       try {
-        const u = new URL(full.currentSrc || full.src, location.href);
+        // currentSrc can still refer to the previous slide while a new src is loading.
+        const source = !full.complete && full.src ? full.src : full.currentSrc || full.src;
+        const u = new URL(source, location.href);
         if (u.protocol !== 'https:' || u.username || u.password || u.port && u.port !== '443') return done();
         if (/(?:[?&])(?:token|ticket|signature|credential|authorization|x-amz-[^=]*|x-oss-signature)=/i.test(u.search)) return done();
         result.url = u.href;
@@ -109,7 +116,7 @@ export class OriginalSource {
     })()`;
   }
 
-  static actionScript(thumbnail: string): string {
+  static actionScript(thumbnail: string, allowPrepare: boolean = true): string {
     return `(() => {
       // qishui-original: download
       const inspection = JSON.parse(${OriginalSource.inspectScript(thumbnail)});
@@ -120,7 +127,10 @@ export class OriginalSource {
       if (ready) { ready.click(); return 'started'; }
       const button = Array.from(dialog.querySelectorAll('.detail-actions button')).find(node =>
         node.textContent.trim() === '下载壁纸' && !node.disabled && node.getClientRects().length);
-      if (button) { button.click(); return 'preparing'; }
+      if (button) {
+        if (!${allowPrepare}) return 'waiting';
+        button.click(); return 'preparing';
+      }
       return 'action';
     })()`;
   }
@@ -231,13 +241,20 @@ export class OriginalSource {
 
   async requestWebsiteDownload(control: OriginalBridge, item: Wallpaper): Promise<boolean> {
     const generation = this.generation;
+    let prepared: boolean = false;
     for (let attempt = 0; attempt < 12 && generation === this.generation; attempt++) {
-      const value = (await this.evaluate(control, OriginalSource.actionScript(item.thumbnail))).replace(/^"|"$/g, '');
+      const value = (await this.evaluate(control,
+        OriginalSource.actionScript(item.thumbnail, !prepared))).replace(/^"|"$/g, '');
       if (generation !== this.generation) { return false; }
       if (value === 'started') { return true; }
-      if (value === 'unmatched' || value === 'action') { return false; }
+      // A normal desktop click may immediately download a blob; on mobile it
+      // prepares the secondary file action. Never submit the primary twice.
+      if (value === 'preparing') { prepared = true; }
+      if (value === 'unmatched' || (value === 'action' && !prepared)) { return false; }
       await this.pause();
     }
-    return false;
+    // This confirms a request, not a completed file. Only the download delegate
+    // publishes completion; the website remains visible for errors/permissions.
+    return prepared && generation === this.generation;
   }
 }

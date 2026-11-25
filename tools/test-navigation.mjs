@@ -63,7 +63,7 @@ function createHome(wrapOptions = value => value) {
 
 test('both navigation bars rise 15vp and footers clear the bar with safeBottom counted once', () => {
   assert.equal(NavigationLayout.barHeight, 54);
-  assert.equal(NavigationLayout.bottomGap, 20);
+  assert.equal(NavigationLayout.bottomGap, 35);
   assert.equal(NavigationLayout.contentGap, 17);
   const home = createHome();
   for (const safeBottom of [0, 16, 28, 48]) {
@@ -71,11 +71,11 @@ test('both navigation bars rise 15vp and footers clear the bar with safeBottom c
     home.syncNavigationOptions();
     const child = { options: home.navigationOptions };
     const margin = immersiveMargin.call(child);
-    assert.equal(margin, safeBottom + 20);
-    assert.equal(margin - (safeBottom + 5), 15, 'Lift is independent of system safe area');
+    assert.equal(margin, safeBottom + 35);
+    assert.equal(margin - (safeBottom + 20), 15, 'Lift is independent of system safe area');
     assert.equal(basicMargin.call(home), margin, 'Fallback and immersive bars align');
     assert.equal(immersiveHeight.call(child), 54);
-    assert.equal(home.scrollBottomInset(), safeBottom + 91);
+    assert.equal(home.scrollBottomInset(), safeBottom + 106);
     assert.equal(home.scrollBottomInset() - margin - immersiveHeight.call(child), 17,
       'Footer has 17vp clearance above the bar without adding safeBottom twice');
   }
@@ -94,9 +94,9 @@ test('keyboard collapses immersive navigation and keeps only the small content i
     home.keyboardShown = false;
     home.syncNavigationOptions();
     assert.equal(immersiveHeight.call(child), 54);
-    assert.equal(immersiveMargin.call(child), safeBottom + 20);
+    assert.equal(immersiveMargin.call(child), safeBottom + 35);
     assert.equal(immersiveOpacity.call(child), 1);
-    assert.equal(home.scrollBottomInset(), safeBottom + 91);
+    assert.equal(home.scrollBottomInset(), safeBottom + 106);
   }
   assert.match(basicShell, /if \(!this\.keyboardShown\)/, 'Fallback is hidden while keyboard is shown');
 });
@@ -140,6 +140,8 @@ test('all tab transitions stay current through the same callback; native echo is
 test('late safe area, resize, keyboard and theme values reach the initial captured object', () => {
   const home = createHome();
   const captured = home.navigationOptions;
+  assert.equal(home.settings.accentColor, '#087F8C', 'Initialization preserves the saved accent color');
+  assert.equal(captured.accentColor, '#087F8C', 'Navigation uses the saved accent rather than its model default');
   Object.assign(home, { safeBottom: 28, safeLeft: 12, safeRight: 20, viewportWidth: 720, keyboardShown: true, systemDark: true });
   home.settings.accentColor = '#FFFFFF';
   home.syncNavigationOptions();

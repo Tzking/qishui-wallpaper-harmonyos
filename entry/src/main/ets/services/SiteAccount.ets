@@ -19,7 +19,7 @@ export class SiteAccount {
   // Public header renderer verified in /_next/static/chunks/2smt-r6ln9c_4.js:
   // account.user -> a.header-account.header-account-avatar, title=user.name,
   // aria-label=user.name + ' 的个人主页'; otherwise the explicit login anchor.
-  // Inspect only rendered DOM. Never inspect page internals or credential fields.
+  // Inspect only public header DOM. Never inspect page internals or credential fields.
   static buildAccountScript(): string {
     return `(() => {
       const result = { origin: location.origin, status: 'unknown', evidence: '', displayName: '', avatar: '', profileUrl: '' };
@@ -30,6 +30,25 @@ export class SiteAccount {
           const style = getComputedStyle(node);
           return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
         };
+        // Mobile CSS hides the desktop public account copy; the menu copy only
+        // exists while open. Accept that exact responsive copy, never arbitrary
+        // hidden account nodes or an explicitly hidden/transparent ancestor.
+        const publicAccount = (node) => {
+          if (!node) return false;
+          for (let current = node; current; current = current.parentElement) {
+            if (current.hidden || current.getAttribute('aria-hidden') === 'true') return false;
+            const currentStyle = getComputedStyle(current);
+            if (currentStyle.visibility === 'hidden' || currentStyle.opacity === '0' ||
+              (current !== node && currentStyle.display === 'none')) return false;
+          }
+          if (visible(node)) return true;
+          if (!node || !node.matches('header.header > .header-inner > a.header-account:not(.is-mobile)')) return false;
+          const header = node.closest('header.header');
+          const toggle = header && header.querySelector('.header-inner > button.menu-toggle');
+          const style = getComputedStyle(node);
+          return visible(header) && visible(toggle) && style.display === 'none' &&
+            style.visibility === 'visible' && style.opacity !== '0';
+        };
         const trustedLink = (href) => {
           if (typeof href !== 'string' || href.indexOf(String.fromCharCode(92)) >= 0) return false;
           const link = new URL(href, location.href);
@@ -37,13 +56,13 @@ export class SiteAccount {
             (!link.port || link.port === '443');
         };
         const guests = Array.from(document.querySelectorAll('a.header-account.header-account-login'));
-        const guest = guests.find(node => visible(node) && node.textContent.trim() === '登录' &&
+        const guest = guests.find(node => publicAccount(node) && node.textContent.trim() === '登录' &&
           trustedLink(node.getAttribute('href')) &&
           new URL(node.getAttribute('href'), location.href).pathname === '/account/login');
         const accounts = Array.from(document.querySelectorAll('a.header-account.header-account-avatar'));
         const account = accounts.find(node => {
           const name = (node.getAttribute('title') || '').trim();
-          return visible(node) && name && node.getAttribute('aria-label') === name + ' 的个人主页' &&
+          return publicAccount(node) && name && node.getAttribute('aria-label') === name + ' 的个人主页' &&
             trustedLink(node.getAttribute('href'));
         });
         if (account && !guest) {

@@ -1,4 +1,16 @@
-# 2.2.2 数据与服务设计
+# 2.2.3 数据与服务设计
+
+## 2.2.3 本次修复
+
+NavigationLayout.bottomGap 为 35vp；普通与高版本导航同步再上移 15vp，footer 为 safeBottom + 106vp。卡片外层 Stack.TopEnd 放收藏，内层全尺寸 Stack.BottomStart 放图片和尺寸标签，避免将 Text.align 误作父容器定位。
+
+Home.openAccount 经 openPortal 保存目标 URL；WebPortal.requestNavigation 保留未附着时最后合法目标，主 onControllerAttached 完成委托绑定后消费，popup 不消费主导航。serviceVisible 为 true 时每 2 秒有界观察账号，120 秒截止；onRefreshAccessedHistory 重启观察并失效旧代任务，关闭/销毁清理。重复或嵌套弹窗显式 setWebController(null)，避免未绑定 handler 挂住渲染进程。
+
+SiteAccount 对手机隐藏的直系桌面账号副本设严格例外：header 和菜单开关必须可见，链接结构及公开账号语义必须匹配，隐藏祖先或矛盾证据仍返回 unknown。正常可见入口仍优先，不自动打开菜单或读取页面私有状态。
+
+OriginalSource 对明确 full-image URL 不再要求 WebView 完成解码；仍核对当前缩略图、可见元素和站点尺寸，已解码时继续核验自然尺寸。新图 pending 时使用新 src，避免残留 currentSrc。官网首次下载每次最多点击一次，再有界检查二级文件按钮；返回 true 只表示请求已提交，不意味着文件完成。实际落盘才更新完成状态。
+
+[APK 与官网研究](APK-AND-WEBSITE-ANALYSIS.md) 记录样本加固限制、Android/网站后端差异、官网安全封装及 Blob 行为。没有新增猜测 API、复制 APK 密钥或浏览器 Cookie。以下保留历史设计说明，若与本节冲突，以本节为准。
 
 ## 2.2.2 外观与图片尺寸叠层
 

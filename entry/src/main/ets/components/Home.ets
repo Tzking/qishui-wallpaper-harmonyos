@@ -13,6 +13,7 @@ import { WebPortal, PortalControl } from '../components/WebPortal';
 import { PublicThumbnail } from './PublicThumbnail';
 import { NavigationShellOptions, NavigationShellContext, NavigationLayout } from '../models/NavigationShellOptions';
 import { AccountProfile } from '../models/AccountProfile';
+import { SiteAccount } from '../services/SiteAccount';
 
 interface SectionTitleContent {
   title: string;
@@ -249,8 +250,7 @@ export struct Home {
     if (this.account.status === 'signedIn') {
       this.openPortal(this.account.profileUrl || 'https://qishuibizhi.com/');
     } else {
-      this.portalControl.openAccount();
-      this.portalOpen = true;
+      this.openPortal(SiteAccount.LOGIN_URL);
     }
   }
   private openPortal(url: string): void {
@@ -319,7 +319,7 @@ export struct Home {
           const started = await this.originalSource.requestWebsiteDownload(this.portalControl, item);
           this.portalOpen = true;
           this.originalStatus = started ? '正在通过官网下载…' : '请完成官网的下载验证';
-          this.toast(started ? '下载已发起，完成后可在下载页查看' : this.originalStatus);
+          this.toast(started ? '已提交官网下载，请查看网站反馈；文件完成后进入下载页' : this.originalStatus);
           return;
         }
       }
@@ -604,28 +604,31 @@ export struct Home {
       Text(`${item.width} × ${item.height}`).fontSize(11).fontWeight(FontWeight.Medium).fontColor('#FFFFFF')
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .padding({ left: 8, right: 8, top: 4, bottom: 4 }).backgroundColor('#99000000').borderRadius(8)
-        .constraintSize({ maxWidth: '80%' }).margin(10).align(Alignment.BottomStart)
+        .constraintSize({ maxWidth: '80%' }).margin(10)
         .hitTestBehavior(HitTestMode.None).accessibilityText(`图片尺寸 ${item.width} × ${item.height}`)
     }
   }
   @Builder
   private WallpaperCard(item: Wallpaper) {
     Column({ space: 9 }) {
-      Stack({ alignContent: Alignment.BottomEnd }) {
-        PublicThumbnail({ url: item.thumbnail, fit: ImageFit.Cover, decodeWidth: 640, decodeHeight: 960,
-          placeholderColor: this.line(), labelColor: this.secondary(),
-          onOpen: () => { this.selected = item; this.detailOpen = true; } })
-          .width('100%').aspectRatio(item.width > 0 && item.height > 0 ?
-            Math.max(0.5, Math.min(2.4, item.width / item.height)) : 0.8)
-          .borderRadius(22).clip(true).accessibilityText(`${item.title}，查看壁纸详情`)
-        this.ResolutionBadge(item)
+      // The preview owns its size; each Stack explicitly aligns its own children.
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Stack({ alignContent: Alignment.BottomStart }) {
+          PublicThumbnail({ url: item.thumbnail, fit: ImageFit.Cover, decodeWidth: 640, decodeHeight: 960,
+            placeholderColor: this.line(), labelColor: this.secondary(),
+            onOpen: () => { this.selected = item; this.detailOpen = true; } })
+            .width('100%').height('100%')
+            .borderRadius(22).clip(true).accessibilityText(`${item.title}，查看壁纸详情`)
+          this.ResolutionBadge(item)
+        }.width('100%').height('100%')
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph(this.favorite(item) ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
             .fontSize(19).fontColor([this.favorite(item) ? '#E84C66' : '#FFFFFF'])
-        }.width(44).height(44).backgroundColor('#66000000').margin(8).align(Alignment.TopEnd)
+        }.width(44).height(44).backgroundColor('#66000000').margin(8)
           .accessibilityText(this.favorite(item) ? '取消收藏' : '收藏壁纸')
           .enabled(!this.favoriteBusy).onClick(() => this.toggleFavorite(item))
-      }
+      }.width('100%').aspectRatio(item.width > 0 && item.height > 0 ?
+        Math.max(0.5, Math.min(2.4, item.width / item.height)) : 0.8)
       if (!this.settings.compactMode) {
         Column({ space: 6 }) {
           Text(item.title || '未命名壁纸').fontSize(14).fontWeight(FontWeight.Medium)
@@ -911,7 +914,7 @@ export struct Home {
         this.ServiceRow('意见反馈', '告诉我们你的想法', 'https://qishuibizhi.com/feedback')
         Text('本地收藏与外观设置保存在本机。账号、原图权限及云端数据由汽水网站提供。')
           .fontSize(12).fontColor(this.secondary()).lineHeight(20).width('100%').padding({ top: 16, bottom: 12 })
-        Text('汽水壁纸 · 2.2.2').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
+        Text('汽水壁纸 · 2.2.3').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
       }.padding({ left: 20, right: 20, bottom: this.scrollBottomInset() }).width('100%')
     }.scrollBar(BarState.Off).width('100%').height('100%')
   }
@@ -1002,6 +1005,7 @@ export struct Home {
     Stack() {
       // A single official session supplies public catalog data and account/original services.
       WebPortal({ url: this.portalUrl, accentColor: this.settings.accentColor, dark: this.dark(), control: this.portalControl,
+        serviceVisible: this.portalOpen,
         onClose: () => this.closePortal(),
         onDownloaded: () => {
           this.reloadDownloads();
