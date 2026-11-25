@@ -1,6 +1,7 @@
 import { UIAbility, Configuration, ConfigurationConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { webview } from '@kit.ArkWeb';
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | undefined = undefined;
@@ -28,6 +29,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    // Enable inspection only for debug-signed builds on an authorized debug device.
+    webview.WebviewController.setWebDebuggingAccess(this.context.applicationInfo.debug);
     const dark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     AppStorage.setOrCreate('systemDark', dark);
     AppStorage.setOrCreate('safeTop', 0);

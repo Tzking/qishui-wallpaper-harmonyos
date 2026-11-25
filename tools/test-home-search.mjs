@@ -241,6 +241,28 @@ test('recommendation collection caches only its channel and retains a known orig
   assert.equal(h.cached.length, 1); assert.equal(h.cached[0][0].id, 'same');
 });
 
+test('current catalog leads a full old cache, deduplicates it and preserves favorites while persisting at most 500 entries', async () => {
+  let response = payload([wallpaper('fresh'), wallpaper('old-250', { title: 'current title' }), wallpaper('fresh', { title: 'latest fresh' })]);
+  const h = harness({ evaluate: async () => response });
+  const favorites = [wallpaper('favorite')]; h.home.favorites = favorites;
+  h.home.items = Array.from({ length: 500 }, (_, i) => wallpaper(`old-${i}`));
+  h.home.items[250].originalUrl = 'https://images.example.test/legacy.png';
+  // A duplicate persisted in an old cache must not consume a retained slot.
+  h.home.items[499] = { ...h.home.items[0] };
+  await h.home.collect(0);
+  assert.equal(h.home.items.length, 500);
+  assert.deepEqual(h.home.items.slice(0, 4).map(item => item.id), ['fresh', 'old-250', 'old-0', 'old-1']);
+  assert.equal(h.home.items[0].title, 'latest fresh'); assert.equal(h.home.items[1].title, 'current title');
+  assert.equal(h.home.items[1].originalUrl, 'https://images.example.test/legacy.png');
+  assert.equal(new Set(h.home.items.map(item => item.id)).size, 500);
+  assert.deepEqual(h.cached.at(-1), h.home.items); assert.equal(h.home.favorites, favorites);
+  response = payload([wallpaper('next-current'), wallpaper('fresh', { title: 'refreshed' })]);
+  await h.home.collect(1);
+  assert.deepEqual(h.home.items.slice(0, 4).map(item => item.id), ['next-current', 'fresh', 'old-250', 'old-0']);
+  assert.equal(h.home.items.length, 500); assert.equal(h.home.items[1].title, 'refreshed');
+  assert.deepEqual(h.cached.at(-1), h.home.items);
+});
+
 test('a new query queued behind a stuck old evaluation retries after its bounded timeout', async () => {
   let first = true;
   const h = harness({ evaluate: () => {
@@ -299,32 +321,47 @@ test('closing website services returns to the committed query after login synchr
   assert.ok(h.scripts.includes('catalog:close-card')); assert.equal(h.timers.size, 0);
 });
 
-test('original download success and failure restore the committed search route instead of the recommendation channel', async () => {
-  for (const fail of [false, true]) {
-    const downloads = []; let restoredCategory = false;
-    const h = harness({ evaluate: async () => 'true', downloader: { save: async (_context, url) => { downloads.push(url); } } });
+test('failed original lookup restores committed search even when the selection has an old original URL', async () => {
+  for (const oldUrl of ['', 'https://images.example.test/full.png']) {
+    let restoredCategory = false;
+    const h = harness({ evaluate: async () => 'true', downloader: { save: async () => assert.fail('Old URLs cannot bypass the website') } });
     const { home } = h;
-    const selected = wallpaper('search-selection', { originalUrl: fail ? '' : 'https://images.example.test/full.png' });
+    const selected = wallpaper('search-selection', { originalUrl: oldUrl });
     home.selected = selected; home.searchResults = [{ ...selected }]; home.favorites = [{ ...selected }];
+    const results = home.searchResults, favorites = home.favorites;
     home.searchTerm = 'desktop landscape'; home.keyword = 'unfinished draft';
     home.portalControl.currentUrl = () => 'https://qishuibizhi.com/wallpaper/selected';
     home.originalSource = {
       resolve: async () => { throw new Error('Original temporarily unavailable'); },
       restoreCatalog: async () => { restoredCategory = true; },
-      requestWebsiteDownload: async () => { assert.fail('Failed source lookup must not start a website download'); }
+      requestWebsiteDownload: async () => assert.fail('Failed source lookup must not start a website download')
     };
     await home.openOriginal();
     assert.deepEqual(h.routes, [SiteSearch.url('desktop landscape')]); assert.equal(restoredCategory, false);
     assert.ok(h.scripts.includes('catalog:close-card')); assert.equal(home.originalBusy, false); assert.equal(home.portalOpen, false);
     assert.equal(home.searchTerm, 'desktop landscape'); assert.equal(home.keyword, 'unfinished draft');
     assert.equal(h.timers.get(home.timer).delay, 1000);
-    assert.deepEqual(downloads, fail ? [] : ['https://images.example.test/full.png']);
-    if (!fail) {
-      assert.equal(home.searchResults[0], selected, 'rememberOriginal also updates search result identity');
-      assert.equal(home.searchResults[0].originalUrl, 'https://images.example.test/full.png');
-      assert.equal(home.favorites[0].originalUrl, 'https://images.example.test/full.png');
-    }
+    assert.equal(home.searchResults, results); assert.equal(home.favorites, favorites);
+    assert.equal(home.messages.at(-1), 'Original temporarily unavailable');
   }
+});
+
+test('official download preserves search results and returns to the same committed query when portal closes', async () => {
+  const h = harness({ evaluate: async () => 'true' }); const { home } = h;
+  const selected = wallpaper('search-selection', { originalUrl: 'https://images.example.test/stale.png' });
+  const results = [wallpaper('before'), selected, wallpaper('after')];
+  home.selected = selected; home.searchResults = results; home.searchTerm = '风景'; home.keyword = 'unfinished draft';
+  home.portalControl.currentUrl = () => 'https://qishuibizhi.com/search?word=%E9%A3%8E%E6%99%AF';
+  home.portalControl.dismiss = async () => {};
+  home.originalSource = { resolve: async () => ({ matched: true, url: '' }),
+    requestWebsiteDownload: async () => true, restoreCatalog: async () => assert.fail('Search must retain its route') };
+  await home.openOriginal();
+  assert.equal(home.portalOpen, true); assert.equal(home.searchResults, results); assert.equal(h.routes.length, 0);
+  assert.equal(home.messages.at(-1), '已触发官网原图下载，请查看下载进度');
+  await home.closePortal();
+  assert.equal(home.portalOpen, false); assert.equal(home.searchResults, results);
+  assert.equal(home.searchTerm, '风景'); assert.equal(home.keyword, 'unfinished draft');
+  assert.deepEqual(home.visibleItems().map(item => item.id), ['before', 'search-selection', 'after']);
 });
 
 test('a request becoming original-busy in flight cannot publish an extraction result', async () => {

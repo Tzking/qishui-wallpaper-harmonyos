@@ -5,6 +5,7 @@ import { SiteSearch } from './SiteSearch';
 export interface OriginalBridge {
   evaluate(script: string): Promise<string>;
   navigate(url: string): void;
+  readonly downloadSerial?: () => number;
 }
 
 export class OriginalSourceResult {
@@ -123,7 +124,9 @@ export class OriginalSource {
       if (!inspection.matched) return 'unmatched';
       const dialog = document.querySelector('dialog.detail-modal[open]');
       const ready = Array.from(dialog.querySelectorAll('.detail-save-options button')).find(node =>
-        node.textContent.trim() === '下载文件' && !node.disabled && node.getClientRects().length);
+        node.textContent.trim() === '下载文件' && !node.disabled && node.getClientRects().length) ||
+        Array.from(dialog.querySelectorAll('.detail-actions button')).find(node =>
+          node.textContent.trim() === '下载图片' && !node.disabled && node.getClientRects().length);
       if (ready) { ready.click(); return 'started'; }
       const button = Array.from(dialog.querySelectorAll('.detail-actions button')).find(node =>
         node.textContent.trim() === '下载壁纸' && !node.disabled && node.getClientRects().length);
@@ -241,20 +244,31 @@ export class OriginalSource {
 
   async requestWebsiteDownload(control: OriginalBridge, item: Wallpaper): Promise<boolean> {
     const generation = this.generation;
-    let prepared: boolean = false;
-    for (let attempt = 0; attempt < 12 && generation === this.generation; attempt++) {
-      const value = (await this.evaluate(control,
-        OriginalSource.actionScript(item.thumbnail, !prepared))).replace(/^"|"$/g, '');
-      if (generation !== this.generation) { return false; }
-      if (value === 'started') { return true; }
-      // A normal desktop click may immediately download a blob; on mobile it
-      // prepares the secondary file action. Never submit the primary twice.
-      if (value === 'preparing') { prepared = true; }
-      if (value === 'unmatched' || (value === 'action' && !prepared)) { return false; }
+    const deadline = Date.now() + 90000;
+    const initialSerial = control.downloadSerial ? control.downloadSerial() : 0;
+    let primaryAttempted: boolean = false;
+    while (generation === this.generation && Date.now() < deadline) {
+      if (control.downloadSerial && control.downloadSerial() > initialSerial) { return true; }
+      const allowPrepare = !primaryAttempted;
+      // Evaluation may time out after the page already clicked the quota-bearing
+      // primary. Consume this attempt before evaluating so it is never retried.
+      primaryAttempted = true;
+      let value: string = '';
+      try {
+        value = (await this.evaluate(control,
+          OriginalSource.actionScript(item.thumbnail, allowPrepare))).replace(/^"|"$/g, '');
+      } catch (_) {
+        // An unknown result is not proof of a download. Keep observing the
+        // delegate and secondary action without submitting the primary again.
+      }
+      if (generation !== this.generation || Date.now() >= deadline) { return false; }
+      if (value === 'unmatched') { return false; }
+      if (value === 'started' || (control.downloadSerial && control.downloadSerial() > initialSerial)) { return true; }
+      if (value === 'action' && allowPrepare) { return false; }
       await this.pause();
     }
-    // This confirms a request, not a completed file. Only the download delegate
-    // publishes completion; the website remains visible for errors/permissions.
-    return prepared && generation === this.generation;
+    // Preparing alone does not confirm a download. Completion remains the
+    // delegate's responsibility after an observed start or secondary action.
+    return false;
   }
 }

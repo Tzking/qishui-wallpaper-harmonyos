@@ -1,6 +1,20 @@
-# 2.2.3 数据与服务设计
+# 2.2.4 数据与服务设计
 
-## 2.2.3 本次修复
+## 2.2.4 当前行为与证据边界
+
+SiteAccount 同时识别官网旧链接与当前账号按钮。真实认证设备 DOM 为 `header.header > div.header-inner > button.header-account.header-account-avatar[type=button]`，公开语义为 `aria-label="查看 用户名 的账号信息"` 和 `aria-haspopup="dialog"`；移动布局可隐藏该直系副本，但 header/menu-toggle 必须可见，仍拒绝隐藏祖先和矛盾标记。旧版只查 `a.header-account`，故官网登录后可持续 unknown。最新版生成脚本在同设备认证会话返回 `signedIn / public-header-user / hasName=true`，未读取凭据；当前按钮没有可据此臆造的个人主页 href，账号管理只跟随实际公开链接。
+
+Home 的原图入口统一匹配同一图片后走官网权限与下载链路。旧收藏的 `originalUrl`、`detail-progressive-full` 或 `image.preview` 不能证明原图下载授权，不再作为直接保存依据，也不再将 preview 写入收藏的 `originalUrl`。保留旧记录和收藏，但不信任其缓存原图地址。原有 OriginalFileDownload 的 HTTP、格式与原子写入能力不构成当前入口绕过官网授权的理由。
+
+OriginalSource 兼容当前两阶段主按钮：一次“下载壁纸”准备，随后同一按钮变为“下载图片”，旁边的“打开原文件”不点击；也兼容历史 `.detail-save-options` 下“下载文件”。最多等待 90 秒，每次准备最多一次；JavaScript 超时不重新点击额度按钮。下载 serial 与真实 WebDownloadDelegate 用于确认请求与进展；触发准备不报告文件完成，`onDownloadFinish` 后才完成并更新下载列表。此前约 2.4 秒将准备视作成功的行为已修正。
+
+官网当前有效目录条目优先，旧缓存按 ID 去重追加，总量最多 500 条，避免缓存占满后新内容被挤掉；收藏保持。文件标题按 Unicode 码点截断到 UTF-8 最多 200 字节，为时间戳、扩展名及 `.part` 留 55 字节，避免中文/emoji 超出 NAME_MAX 255 字节。EntryAbility 仅在 `app.debug=true` 时开启 Web 调试，release 关闭，日志不输出地址或凭据。
+
+用户已同签安装 2.2.3 diagnostic（debug + UTF-8 文件名修复）。同设备已完成生成账号脚本验证，并在同一已登录 WebView/CDP 只点击一次准备和一次“下载图片”，真实委托完成，原生列表出现约 1.4 MB 的 `汽水壁纸-36623.jpg` 与可解码缩略图。2.2.4 整合包尚未签装，原生账号/原图入口、跨重启与导出仍待验收；整合后完整十文件回归套件退出 0，全套通过；release 构建退出 0，ArkTS 与 PackingCheck 成功，HAP 252,399 字节，module.json 为 2.2.4 / 2002004 / debug=false，见 [验证记录](VALIDATION.md)。[APK 与官网研究](APK-AND-WEBSITE-ANALYSIS.md) 的加固及安全 API 边界不变，未恢复私有协议。
+
+以下版本段落保留历史设计，若与当前行为冲突，以本节为准；历史公开 URL 直下与 preview 持久化说明不再描述当前原生入口。
+
+## 2.2.3 修复（历史）
 
 NavigationLayout.bottomGap 为 35vp；普通与高版本导航同步再上移 15vp，footer 为 safeBottom + 106vp。卡片外层 Stack.TopEnd 放收藏，内层全尺寸 Stack.BottomStart 放图片和尺寸标签，避免将 Text.align 误作父容器定位。
 
@@ -12,11 +26,11 @@ OriginalSource 对明确 full-image URL 不再要求 WebView 完成解码；仍�
 
 [APK 与官网研究](APK-AND-WEBSITE-ANALYSIS.md) 记录样本加固限制、Android/网站后端差异、官网安全封装及 Blob 行为。没有新增猜测 API、复制 APK 密钥或浏览器 Cookie。以下保留历史设计说明，若与本节冲突，以本节为准。
 
-## 2.2.2 外观与图片尺寸叠层
+## 2.2.2 外观与图片尺寸叠层（历史）
 
 默认强调色 #0A59F7（鸿蒙蓝）用于 AppSettings、导航模型与 WebPortal 的初始值，颜色输入示例及首个预设一致；PreferencesStore 保留已有合法配色。Home.ResolutionBadge 在卡片与详情 Stack 中复用，使用现有有限正宽高显示尺寸；未知尺寸隐藏。标签单行限制宽度、半透明深底白字并允许点击穿透，卡片收藏按钮置于右上方。普通与紧凑卡片一致，尺寸从下方文案移至图上，不改动图片字节或原图定位。
 
-## 2.2.1 官网搜索与导航几何
+## 2.2.1 官网搜索与导航几何（历史）
 
 [SiteSearch](../entry/src/main/ets/services/SiteSearch.ets) 将 trim、空白合一及最多 100 个 Unicode 码点的关键词安全编码至官网 /search?word=。只接受官方 HTTPS origin、无 userinfo、精确路径与唯一匹配的 word。prepareScript 通过真实公开“图片”页签切换完整 feed；extractionScript 复用 SiteCatalog 抽卡，并区分 matched、empty、loading、hasMore。聚合预览不作为完整结果，分页仍操作真实滚动。没有私有 API 或浏览器存储依赖。
 
@@ -24,7 +38,7 @@ Home 将输入草稿、提交词与 searchResults 分开；发现页仅在提交
 
 NavigationLayout 统一普通/高版本底栏：高度 54vp，底边距 safeBottom + 20vp，相比 2.2.0 上移 15vp；滚动末端为 safeBottom + 91vp，提供 17vp 净空，键盘显示时 12vp。保留观察代理与高版本接口隔离。
 
-## 2.2.0 原图与会话协调（保留）
+## 2.2.0 原图与会话协调（历史，直下与原图地址持久化已由 2.2.4 替换）
 
 [OriginalSource](../entry/src/main/ets/services/OriginalSource.ets) 通过官网正常卡片、频道、分页及公开标题搜索定位资源。检查详情当前 aria-current 缩略图（或完整片条的位置索引），全图已完成并可见、自然尺寸与标注一致才读取 currentSrc。身份比较仅归一已知图片变换和已观察的 Huaban 回退主机；不会把处理后的比较键当下载 URL。完整原图 URL 原样传给下载器，不移除图片参数推测原图；包含签名或凭据参数的资源走官方按钮流程。generation 与有界脚本执行丢弃取消后的迟到结果，整体定位预算 24 秒，单次脚本额外限时 1.8 秒。
 
@@ -68,11 +82,11 @@ Home 保留唯一 `@State NavigationShellOptions`，模型使用 `@Observed`。�
 
 “我的”提供原生账号面板与登录、注册、重置密码、刷新状态入口。`PortalControl.openAccount()` 在现有主控制器打开官网 `/account/login?tab=1`，关闭旧子窗口；注册与重置密码进入官网真实路由。`refreshAccount(reload?: boolean): Promise<AccountProfile>` 与 `WebPortal.onAccountChanged(profile)` 桥接 `unknown/guest/signedIn`、昵称、头像和实际 `profileUrl`。管理账号跟随观察到的官网个人主页链接。
 
-[SiteAccount](../entry/src/main/ets/services/SiteAccount.ets) 只读同源可见 DOM。官网公开 [header bundle](https://qishuibizhi.com/_next/static/chunks/2smt-r6ln9c_4.js) 的 `account.user` 分支渲染 `a.header-account.header-account-avatar`，`title=user.name`，`aria-label=name + ' 的个人主页'`；访客渲染显式登录链接。检测同时要求可见、同源链接、精确名称标记、无矛盾访客标记；缺失标记保持未知。profileUrl 与原生头像仅接受官网 HTTPS、无 userinfo、默认/443 端口；站外头像退回原生人像图标。
+[SiteAccount](../entry/src/main/ets/services/SiteAccount.ets) 只读公开 DOM。历史 [header bundle](https://qishuibizhi.com/_next/static/chunks/2smt-r6ln9c_4.js) 曾渲染个人主页链接；当前设备认证入口为本页开头记录的 `button.header-account.header-account-avatar`。检测兼容真实链接与按钮公开语义，访客需明确登录标记，缺失或矛盾证据保持未知；响应式隐藏副本仅适用严格 header/menu-toggle 例外。profileUrl 与原生头像仅接受官网 HTTPS、无 userinfo、默认/443 端口；没有实际主页链接时不猜测 URL，站外头像退回原生人像图标。
 
 页面完成、活动子窗口、手动刷新、关闭前和应用返回前台更新状态。水合检测最多四轮，每轮 JavaScript 最多 500ms、轮间 250ms，代次使导航前的响应失效；关闭子窗口还校验控制器身份，防止异步等待期间关闭新弹窗。`WebCookieManager.saveCookieAsync()` 请求保存会话，关闭时该操作另限 500ms，不读取 Cookie 内容。登录凭据、验证码、错误反馈由官网表单处理；没有读取输入框、浏览器存储或私有页面状态，没有凭空构造退出接口。
 
-必须使用用户授权的真实账户验收登录、注册、密码重置、登录子窗口与状态返回；退出是否生效、跨重启是否保留会话分别需要实际执行验证。当前没有这些验收结论，不推断未观察到的会员信息、云端历史或自动同步效果。
+真实已登录设备已提供生成脚本 signedIn 证据，但 2.2.4 原生面板与状态返回仍需同签覆盖安装验收。注册、密码重置、登录子窗口、退出和跨重启会话需分别实际验证，不从已有会话推断通过，也不推断未观察到的会员信息、云端历史或自动同步效果。
 
 ## 2.0.2 安全区与导航（历史）
 
@@ -92,7 +106,7 @@ Home 保留唯一 `@State NavigationShellOptions`，模型使用 `@Observed`。�
 
 脚本校验 HTTPS 与站点主机，不读取 Cookie、浏览器存储、私有 React 状态或安全接口响应，不生成下载票据。没有独立详情链接时保存真实来源页，不构造虚假详情路由。缩略图 URL 和已加载内容都来自网页公开内容；不在源码中内置假壁纸。
 
-目录每次提取最多最近 300 张，避免无限列表达到 300 张后永远拿不到新页。原生端按 ID 合并并保留最近 500 条缓存。空列表阶段做有限重试；断网或采集失败时显示缓存/重试入口。发现页搜索使用上文 SiteSearch 官网完整图片结果；收藏页在本机筛选，搜索结果不混入推荐缓存。
+目录每次提取最多最近 300 张，避免无限列表达到 300 张后永远拿不到新页。原生端以官网当前有效条目优先，旧缓存按 ID 去重追加，总量最多 500 条；不再让旧 500 条占满阻止当前内容进入。空列表阶段做有限重试；断网或采集失败时显示缓存/重试入口。发现页搜索使用上文 SiteSearch 官网完整图片结果；收藏页在本机筛选，搜索结果不混入推荐缓存。
 
 ## 模型
 

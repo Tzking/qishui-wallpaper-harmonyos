@@ -17,6 +17,7 @@ export class PortalControl implements OriginalBridge {
   refreshAccount: (reload?: boolean) => Promise<AccountProfile> = (reload?: boolean) => Promise.resolve(new AccountProfile());
   openAccount: () => void = () => {};
   navigate: (url: string) => void = (url: string) => {};
+  downloadSerial: () => number = () => 0;
 
   back(): boolean {
     return this.onBack();
@@ -46,6 +47,7 @@ export struct WebPortal {
   private popupController: webview.WebviewController = new webview.WebviewController();
   private popupHandler?: ControllerHandler;
   private downloadDelegate: webview.WebDownloadDelegate = new webview.WebDownloadDelegate();
+  private startedDownloadSerial: number = 0;
   private controllerReady: boolean = false;
   private pendingNavigation: string = '';
   @State private popupOpen: boolean = false;
@@ -65,6 +67,7 @@ export struct WebPortal {
 
   aboutToAppear(): void {
     this.control.onBack = () => this.back();
+    this.control.downloadSerial = () => this.startedDownloadSerial;
     this.control.dismiss = () => this.dismiss();
     this.control.refreshAccount = (reload?: boolean) => reload ? this.reloadAccount() : this.refreshAccount();
     this.control.openAccount = () => {
@@ -100,6 +103,8 @@ export struct WebPortal {
     this.downloadDelegate.onBeforeDownload((item: webview.WebDownloadItem) => {
       try {
         item.start(`${DownloadStore.createPath(this.context(), item.getSuggestedFileName())}.part`);
+        this.startedDownloadSerial++;
+        console.info('[QishuiDiag] download.delegate.started');
         this.downloadStatus = '正在下载壁纸…';
         this.toast('开始下载，完成后可在下载页查看');
       } catch (_) {
@@ -132,7 +137,8 @@ export struct WebPortal {
       this.toast('壁纸已下载');
       this.onDownloaded();
     });
-    this.downloadDelegate.onDownloadFailed(() => {
+    this.downloadDelegate.onDownloadFailed((item: webview.WebDownloadItem) => {
+      console.warn(`[QishuiDiag] download.delegate.failed code=${item.getLastErrorCode()}`);
       this.downloadStatus = '下载失败，请在网站中重新下载';
       this.toast(this.downloadStatus);
     });
@@ -142,6 +148,7 @@ export struct WebPortal {
   aboutToDisappear(): void {
     this.stopAccountObservation();
     this.control.onBack = () => false;
+    this.control.downloadSerial = () => 0;
     this.control.dismiss = () => Promise.resolve();
     this.control.evaluate = (script: string): Promise<string> => Promise.resolve('');
     this.control.currentUrl = () => '';
@@ -260,12 +267,18 @@ export struct WebPortal {
     try {
       if (!SiteAccount.isTrustedUrl(controller.getUrl())) { return new AccountProfile(); }
       return await new Promise<AccountProfile>((resolve) => {
-        const timer = setTimeout(() => resolve(new AccountProfile()), 500);
+        const timer = setTimeout(() => {
+          console.warn('[QishuiDiag] account.read.timeout');
+          resolve(new AccountProfile());
+        }, 500);
         controller.runJavaScript(SiteAccount.buildAccountScript()).then((raw: string) => {
           clearTimeout(timer);
-          resolve(SiteAccount.normalize(raw));
+          const profile = SiteAccount.normalize(raw);
+          console.info(`[QishuiDiag] account.read status=${profile.status} type=${typeof raw}`);
+          resolve(profile);
         }).catch(() => {
           clearTimeout(timer);
+          console.warn('[QishuiDiag] account.read.rejected');
           resolve(new AccountProfile());
         });
       });

@@ -30,12 +30,38 @@ function anchor({ name = '', href = '/me', label = `${name} 的个人主页`, te
     querySelector: selector => selector === 'img' && image ? { getAttribute: () => image } : null
   };
 }
-function execute({ guests = [], accounts = [], pageOrigin = origin, fail = false } = {}) {
+function accountButton({ name = 'Example User', ariaLabel = `查看 ${name} 的账号信息`, type = 'button', haspopup = 'dialog', visible = true, image = '/avatar.png', inHeader = true, hidden = false, ancestorHidden = false } = {}) {
+  const button = anchor({ visible, image });
+  button.textContent = '';
+  button.getAttribute = key => ({
+    type, title: '账号信息', 'aria-haspopup': haspopup, 'aria-label': ariaLabel
+  })[key] ?? null;
+  button.querySelector = selector => selector === 'img' && image ? {
+    getAttribute: key => ({ src: image, alt: '' })[key] ?? null
+  } : null;
+  button.hidden = hidden;
+  button.matches = selector => selector === 'header.header > div.header-inner > button.header-account.header-account-avatar[type="button"]' && inHeader;
+  if (inHeader) {
+    const inner = anchor();
+    const header = anchor();
+    const toggle = anchor({ visible: true });
+    inner.parentElement = header;
+    header.querySelector = () => toggle;
+    header.style = { display: 'block', visibility: 'visible', opacity: '1' };
+    inner.style = { display: ancestorHidden ? 'none' : 'flex', visibility: 'visible', opacity: '1' };
+    button.parentElement = inner;
+    button.closest = selector => selector === 'header.header' ? header : null;
+  }
+  button.style = { display: visible ? 'block' : 'none', visibility: 'visible', opacity: '1' };
+  return button;
+}
+function execute({ guests = [], accounts = [], mobileAccounts = [], pageOrigin = origin, fail = false } = {}) {
   const document = {
     querySelectorAll: selector => {
       if (fail) throw new Error('DOM unavailable');
       if (selector === 'a.header-account.header-account-login') return guests;
       if (selector === 'a.header-account.header-account-avatar') return accounts;
+      if (selector === 'button.header-account.header-account-avatar') return mobileAccounts;
       throw new Error(`Unexpected DOM selector ${selector}`);
     }
   };
@@ -78,6 +104,52 @@ test('responsive public desktop header remains usable with mobile menu closed', 
   const explicitlyHidden = anchor({ name: '伪可见用户' });
   explicitlyHidden.hidden = true;
   assert.equal(execute({ accounts: [explicitlyHidden] }).status, 'unknown');
+});
+
+test('mobile public header button identifies an account with a responsive hidden copy', () => {
+  const account = accountButton({ visible: false });
+  assert.deepEqual(plain(execute({ mobileAccounts: [account] })), {
+    status: 'signedIn', displayName: 'Example User', avatar: `${origin}/avatar.png`, profileUrl: `${origin}/`
+  });
+  assert.equal(execute({ mobileAccounts: [accountButton({ visible: true, name: 'Visible User' })] }).displayName, 'Visible User');
+  assert.equal(execute({ mobileAccounts: [accountButton({ image: 'https://evil.example/avatar.png' })] }).avatar, '');
+});
+
+test('mobile account button requires exact header shape, identity label, type and dialog semantics', () => {
+  for (const options of [
+    { ariaLabel: 'Example User 的个人主页' },
+    { ariaLabel: '查看 的账号信息' },
+    { type: 'submit' },
+    { haspopup: 'menu' },
+    { inHeader: false }
+  ]) {
+    assert.equal(execute({ mobileAccounts: [accountButton(options)] }).status, 'unknown');
+  }
+  for (const visible of [true, false]) {
+    for (const options of [{ hidden: true }, { ancestorHidden: true }]) {
+      assert.equal(execute({ mobileAccounts: [accountButton({ ...options, visible })] }).status, 'unknown');
+    }
+  }
+  for (const property of ['visibility', 'opacity']) {
+    const account = accountButton();
+    account.parentElement.style[property] = property === 'visibility' ? 'hidden' : '0';
+    assert.equal(execute({ mobileAccounts: [account] }).status, 'unknown');
+  }
+  const ariaHidden = accountButton();
+  ariaHidden.parentElement.getAttribute = key => key === 'aria-hidden' ? 'true' : null;
+  assert.equal(execute({ mobileAccounts: [ariaHidden] }).status, 'unknown');
+  const closedHeader = accountButton({ visible: false });
+  closedHeader.closest('header.header').querySelector = () => anchor({ visible: false });
+  assert.equal(execute({ mobileAccounts: [closedHeader] }).status, 'unknown');
+});
+
+test('mobile public account and guest evidence conflict conservatively', () => {
+  const account = accountButton({ visible: false });
+  assert.equal(execute({ mobileAccounts: [account], guests: [responsiveAnchor()] }).status, 'unknown');
+  assert.equal(execute({ mobileAccounts: [account], accounts: [anchor({ name: 'Desktop User' })] }).status, 'unknown');
+  assert.equal(execute({ mobileAccounts: [account, accountButton({ name: 'Different User' })] }).status, 'unknown');
+  assert.equal(execute({ accounts: [anchor({ name: 'User One' }), anchor({ name: 'User Two' })] }).status, 'unknown');
+  assert.equal(execute({ mobileAccounts: [account, accountButton()], accounts: [anchor({ name: 'Example User' })] }).status, 'signedIn');
 });
 
 test('explicit visible official login anchor is guest; absent or hidden anchor stays unknown', () => {

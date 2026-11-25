@@ -5,7 +5,6 @@ import { WallpaperDataSource } from '../models/WallpaperDataSource';
 import { PreferencesStore } from '../services/PreferencesStore';
 import { DownloadStore, DownloadRecord } from '../services/DownloadStore';
 import { PreviewDownload } from '../services/PreviewDownload';
-import { OriginalFileDownload } from '../services/OriginalFileDownload';
 import { OriginalSource } from '../services/OriginalSource';
 import { SiteCatalog } from '../services/SiteCatalog';
 import { SiteSearch } from '../services/SiteSearch';
@@ -289,8 +288,6 @@ export struct Home {
     this.originalItemId = item.id;
     this.originalStatus = '正在准备原图…';
     clearTimeout(this.timer);
-    let source: string = typeof item.originalUrl === 'string' ? item.originalUrl : '';
-    let saved: boolean = false;
     try {
       const until = Date.now() + 10000;
       if (this.accountRefreshing) { this.originalStatus = '正在等待账号同步…'; }
@@ -299,35 +296,20 @@ export struct Home {
       }
       if (this.collecting || this.accountRefreshing) { throw new Error('网站正在同步，请稍后重试'); }
       if (!this.alive) { return; }
-      if (source) {
-        this.originalStatus = '正在下载收藏原图…';
-        try { await OriginalFileDownload.save(this.context(), source, item.title); saved = true; }
-        catch (_) { source = ''; }
-      }
-      if (!saved) {
-        const result = await this.originalSource.resolve(this.portalControl, item,
-          (message: string) => { if (this.alive) { this.originalStatus = message; } });
-        if (!this.alive) { return; }
-        source = result.url;
-        if (source) {
-          this.originalStatus = '正在下载原图…';
-          try { await OriginalFileDownload.save(this.context(), source, item.title); saved = true; }
-          catch (_) { /* Official browser download remains available for CDN restrictions/formats. */ }
-        }
-        if (!saved) {
-          if (!result.matched) { throw new Error('暂未找到这张壁纸的原图，收藏仍保留，请稍后重试'); }
-          const started = await this.originalSource.requestWebsiteDownload(this.portalControl, item);
-          this.portalOpen = true;
-          this.originalStatus = started ? '正在通过官网下载…' : '请完成官网的下载验证';
-          this.toast(started ? '已提交官网下载，请查看网站反馈；文件完成后进入下载页' : this.originalStatus);
-          return;
-        }
-      }
+      const result = await this.originalSource.resolve(this.portalControl, item,
+        (message: string) => { if (this.alive) { this.originalStatus = message; } });
       if (!this.alive) { return; }
-      await this.rememberOriginal(item, source);
-      this.reloadDownloads();
-      this.originalStatus = '原图已下载，可在“下载”中查看或导出';
-      this.toast('原图已下载');
+      if (!result.matched) {
+        throw new Error('这条缓存壁纸未在官网当前结果中找到，请刷新列表或前往官网搜索，收藏仍保留');
+      }
+      // The inspected image can be a preview. Only the website authorizes its original download.
+      this.portalOpen = true;
+      this.originalStatus = '正在等待官网准备下载文件…';
+      const started = await this.originalSource.requestWebsiteDownload(this.portalControl, item);
+      if (!this.alive) { return; }
+      this.originalStatus = started ? '已触发官网原图下载，请查看下载进度' :
+        '请查看官网提示，准备好后点击“下载图片”或“下载文件”';
+      this.toast(this.originalStatus);
     } catch (error) {
       this.originalStatus = (error as Error).message || '原图下载失败，请重试';
       if (this.alive) { this.toast(this.originalStatus); }
@@ -472,15 +454,21 @@ export struct Home {
         (query.length > 0 || item.category === category));
       found = valid.length;
       if (found > 0) {
-        const merged: Wallpaper[] = [...(query ? this.searchResults : this.items)];
+        const previous: Wallpaper[] = query ? this.searchResults : this.items;
+        const merged: Wallpaper[] = query ? [...previous] : [];
         valid.forEach((item: Wallpaper) => {
+          const cached = previous.find((entry: Wallpaper) => entry.id === item.id);
+          if (cached) { item.originalUrl = cached.originalUrl || ''; }
           const index = merged.findIndex((entry: Wallpaper) => entry.id === item.id);
-          if (index >= 0) { item.originalUrl = merged[index].originalUrl || ''; merged[index] = item; }
+          if (index >= 0) { merged[index] = item; }
           else { merged.push(item); }
         });
         if (query) { this.searchResults = merged.slice(-500); }
         else {
-          this.items = merged.slice(-500);
+          previous.forEach((item: Wallpaper) => {
+            if (!merged.some((entry: Wallpaper) => entry.id === item.id)) { merged.push(item); }
+          });
+          this.items = merged.slice(0, 500);
           PreferencesStore.saveCachedWallpapers(this.context(), this.items).catch(() => {});
         }
         this.searchEmptySince = 0;
@@ -914,7 +902,7 @@ export struct Home {
         this.ServiceRow('意见反馈', '告诉我们你的想法', 'https://qishuibizhi.com/feedback')
         Text('本地收藏与外观设置保存在本机。账号、原图权限及云端数据由汽水网站提供。')
           .fontSize(12).fontColor(this.secondary()).lineHeight(20).width('100%').padding({ top: 16, bottom: 12 })
-        Text('汽水壁纸 · 2.2.3').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
+        Text('汽水壁纸 · 2.2.4').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
       }.padding({ left: 20, right: 20, bottom: this.scrollBottomInset() }).width('100%')
     }.scrollBar(BarState.Off).width('100%').height('100%')
   }

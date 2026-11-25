@@ -11,9 +11,9 @@ const SiteCatalog = new Function(`${catalogJS}; return SiteCatalog;`)();
 const searchJS = stripTypeScriptTypes(read('services/SiteSearch.ets').replace(/^import .*;\r?\n/gm, '').replace(/export class/g, 'class'), {mode:'transform'});
 const SiteSearch = new Function('SiteCatalog', `${searchJS}; return SiteSearch;`)(SiteCatalog);
 const sourceJS = stripTypeScriptTypes(read('services/OriginalSource.ets').replace(/^import .*;\r?\n/gm, '').replace(/export (class|interface)/g, '$1'), {mode:'transform'});
-function runtime() {
+function runtime(timers = {setTimeout, clearTimeout}) {
   let now = 1000;
-  const classes = new Function('SiteCatalog','SiteSearch','Date', `${sourceJS}; return {OriginalSource, OriginalSourceResult};`)(SiteCatalog, SiteSearch, {now:()=>now});
+  const classes = new Function('SiteCatalog','SiteSearch','Date','setTimeout','clearTimeout', `${sourceJS}; return {OriginalSource, OriginalSourceResult};`)(SiteCatalog, SiteSearch, {now:()=>now}, timers.setTimeout, timers.clearTimeout);
   const service = new classes.OriginalSource();
   service.pause = async () => { now += 200; };
   return {...classes, service, tick:ms=>{now+=ms;}, now:()=>now};
@@ -25,16 +25,16 @@ function dom(options={}) {
   const clicks=[];
   const full = {src:fullUrl,currentSrc:fullUrl,complete:true,naturalWidth:1440,naturalHeight:2560,hidden:false,getClientRects:()=>[{}],...options.full};
   const thumbNode = options.noThumb ? null : {src:thumb,currentSrc:thumb};
-  const button = (text,extra={})=>({textContent:text,disabled:false,getClientRects:()=>[{}],click(){clicks.push(text);},...extra});
+  const button = (text,extra={})=>({textContent:text,disabled:false,getClientRects:()=>[{}],click(){clicks.push(this.textContent);},...extra});
   const primary = options.primary === false ? [] : [button(options.primary || '下载壁纸')];
-  const secondary = options.ready ? [button('下载文件'),button('打开原文件')] : [];
+  const secondary = options.ready ? [button('下载文件'),button('打开原文件')] : options.openOnly ? [button('打开原文件')] : [];
   const cardButton=button('card');
   const stripImage={src:options.stripSrc||thumb,currentSrc:options.stripSrc||thumb};
   const stripButton={getAttribute:name=>name==='aria-current'?'true':null,querySelector:()=>stripImage};
   const dialog={querySelector(selector){return selector.includes('progressive-full')?full:selector.includes('progressive-thumb')?thumbNode:selector==='.detail-meta'?{textContent:options.meta||'分辨率 1440 × 2560 文件大小 3 MB'}:selector.includes('detail-thumbnail')&&selector.includes('img')&&options.filmstrip?stripImage:selector.includes('detail-thumbnail')&&options.filmstrip?stripButton:selector==='.detail-position'?{textContent:'1 / 1'}:null;},querySelectorAll(selector){return selector.includes('save-options')?secondary:selector.includes('detail-actions')?primary:selector.includes('detail-thumbnail')&&options.filmstrip?[stripButton]:[];}};
   const card={querySelector(selector){return selector==='img'?{src:options.cardSrc||thumb,currentSrc:options.cardSrc||thumb}:selector==='.card-image-button'?cardButton:null;}};
   const context={URL,location:{protocol:'https:',hostname:'qishuibizhi.com',href:'https://qishuibizhi.com/'},getComputedStyle:()=>({display:options.hidden?'none':'block',visibility:'visible'}),document:{querySelector:()=>options.noDialog?null:dialog,querySelectorAll:()=>[card]}};
-  return {context,clicks,full,run:script=>vm.runInNewContext(script,context)};
+  return {context,clicks,full,primary:primary[0],secondary,run:script=>vm.runInNewContext(script,context)};
 }
 test('inspect retains exact currentSrc query and uses natural original dimensions',()=>{
   const page=dom({full:{src:'https://cdn.example.test/wallpaper.jpeg?fallback=1'}});
@@ -113,6 +113,53 @@ test('nested action script runs and chooses download file instead of share',()=>
   const shareOnly=dom({primary:'分享'});assert.equal(shareOnly.run(OriginalSource.actionScript(thumb)),'action');assert.deepEqual(shareOnly.clicks,[]);
   const wrong=dom({noThumb:true,full:{currentSrc:'https://cdn.example.test/other.jpeg'}});assert.equal(wrong.run(OriginalSource.actionScript(thumb)),'unmatched');assert.deepEqual(wrong.clicks,[]);
 });
+test('same primary button changes from prepare to download image and is clicked once in each phase',()=>{
+  const page=dom({openOnly:true});const primary=page.primary;
+  assert.equal(page.run(OriginalSource.actionScript(thumb)),'preparing');
+  primary.textContent='下载图片';
+  assert.equal(page.run(OriginalSource.actionScript(thumb,false)),'started');
+  assert.equal(page.primary,primary);
+  assert.deepEqual(page.clicks,['下载壁纸','下载图片']);
+});
+test('download image readiness requires exact label, enabled state and visibility',()=>{
+  for(const options of [{label:'下载图片',disabled:true},{label:'下载图片',hidden:true},
+    {label:'下载图片（分享）'},{label:'打开原文件'}]) {
+    const page=dom({primary:options.label,openOnly:true});
+    page.primary.disabled=Boolean(options.disabled);
+    if(options.hidden) page.primary.getClientRects=()=>[];
+    assert.equal(page.run(OriginalSource.actionScript(thumb,false)),'action');
+    assert.deepEqual(page.clicks,[]);
+  }
+  const ready=dom({primary:'下载图片',openOnly:true});
+  assert.equal(ready.run(OriginalSource.actionScript(thumb)),'started');
+  assert.deepEqual(ready.clicks,['下载图片']);
+});
+test('current website reuses the primary after slow preparation and never clicks open original',async()=>{
+  const {service,now}=runtime();const page=dom({openOnly:true});const primary=page.primary;
+  const click=primary.click;
+  primary.click=function(){
+    click.call(this);
+    if(this.textContent==='下载壁纸') {this.textContent='准备中…';this.disabled=true;}
+  };
+  const started=await service.requestWebsiteDownload({evaluate:async script=>{
+    if(now()>=7000) {primary.textContent='下载图片';primary.disabled=false;}
+    return String(page.run(script));
+  }},{thumbnail:thumb});
+  assert.equal(started,true);assert.equal(now(),7000);assert.equal(page.primary,primary);
+  assert.deepEqual(page.clicks,['下载壁纸','下载图片']);
+});
+test('current website remains waiting while prepared image button is disabled or hidden',async()=>{
+  const {service,now}=runtime();const page=dom({openOnly:true});const primary=page.primary;
+  const started=await service.requestWebsiteDownload({evaluate:async script=>{
+    if(now()>1000) {
+      primary.textContent='下载图片';primary.disabled=now()<3000;
+      primary.getClientRects=()=>now()<5000?[]:[{}];
+    }
+    return String(page.run(script));
+  }},{thumbnail:thumb});
+  assert.equal(started,true);assert.equal(now(),5000);
+  assert.deepEqual(page.clicks,['下载壁纸','下载图片']);
+});
 test('website fallback submits the primary only once while waiting for a mobile file option',async()=>{
   const {service}=runtime();let calls=0;const clicks=[];
   const bridge={evaluate:async script=>{calls++;const page=dom({ready:calls>=4});const value=page.run(script);clicks.push(...page.clicks);return String(value);}};
@@ -120,10 +167,76 @@ test('website fallback submits the primary only once while waiting for a mobile 
   assert.deepEqual(clicks,['下载壁纸','下载文件']);
   assert.equal(calls,4);
 });
-test('desktop immediate blob flow never retries the quota-bearing primary action',async()=>{
+test('prepared primary times out false after 90 seconds without repeating the primary action',async()=>{
   const {service,now}=runtime();const page=dom();let calls=0;
-  assert.equal(await service.requestWebsiteDownload({evaluate:async script=>{calls++;return String(page.run(script));}},{thumbnail:thumb}),true);
-  assert.deepEqual(page.clicks,['下载壁纸']);assert.equal(calls,12);assert.ok(now()<=3400);
+  const started=await service.requestWebsiteDownload({evaluate:async script=>{calls++;return String(page.run(script));}},{thumbnail:thumb});
+  assert.equal(started,false);assert.deepEqual(page.clicks,['下载壁纸']);
+  assert.equal(now(),91000);assert.equal(calls,450);
+});
+test('mobile preparation slower than 2.4 seconds waits for the actual secondary file action',async()=>{
+  const {service,now}=runtime();const preparing=dom();const ready=dom({ready:true});
+  const started=await service.requestWebsiteDownload({evaluate:async script=>String((now()<7000?preparing:ready).run(script))},{thumbnail:thumb});
+  assert.equal(started,true);assert.equal(now(),7000);
+  assert.deepEqual(preparing.clicks,['下载壁纸']);assert.deepEqual(ready.clicks,['下载文件']);
+});
+test('desktop delegate serial confirms a start after preparation without a secondary action',async()=>{
+  const {service,now}=runtime();const page=dom();let serial=10;
+  const started=await service.requestWebsiteDownload({downloadSerial:()=>serial,evaluate:async script=>{
+    if(now()>=5000) serial++;
+    return String(page.run(script));
+  }},{thumbnail:thumb});
+  assert.equal(started,true);assert.equal(now(),5000);assert.deepEqual(page.clicks,['下载壁纸']);
+});
+test('delegate event between polls is observed before another script evaluation',async()=>{
+  const {service}=runtime();const page=dom();let serial=4;let evaluations=0;
+  service.pause=async()=>{serial++;};
+  assert.equal(await service.requestWebsiteDownload({downloadSerial:()=>serial,evaluate:async script=>{
+    evaluations++;return String(page.run(script));
+  }},{thumbnail:thumb}),true);
+  assert.equal(evaluations,1);assert.deepEqual(page.clicks,['下载壁纸']);
+});
+test('a late started script result past the deadline cannot report success',async()=>{
+  const {service,tick}=runtime();const page=dom({ready:true});
+  assert.equal(await service.requestWebsiteDownload({evaluate:async script=>{
+    tick(90000);return String(page.run(script));
+  }},{thumbnail:thumb}),false);
+});
+test('unchanged pre-existing delegate serial is not a new start',async()=>{
+  const {service,now}=runtime();const page=dom();
+  assert.equal(await service.requestWebsiteDownload({downloadSerial:()=>12,evaluate:async script=>String(page.run(script))},{thumbnail:thumb}),false);
+  assert.equal(now(),91000);assert.deepEqual(page.clicks,['下载壁纸']);
+});
+test('action-only page cannot submit a primary or report a start',async()=>{
+  const {service,now}=runtime();const page=dom({primary:'分享'});
+  assert.equal(await service.requestWebsiteDownload({evaluate:async script=>String(page.run(script))},{thumbnail:thumb}),false);
+  assert.equal(now(),1000);assert.deepEqual(page.clicks,[]);
+});
+test('evaluation errors after an ambiguous primary click never resubmit the primary',async()=>{
+  const {service,now}=runtime();const page=dom();let calls=0;
+  const started=await service.requestWebsiteDownload({evaluate:async script=>{
+    const value=String(page.run(script));
+    if(calls++===0) throw new Error('bridge result lost after click');
+    return value;
+  }},{thumbnail:thumb});
+  assert.equal(started,false);assert.equal(now(),91000);assert.deepEqual(page.clicks,['下载壁纸']);
+});
+test('evaluation timeout after primary click observes only secondary actions on subsequent polls',async()=>{
+  let expire;let calls=0;
+  const {service,tick}=runtime({setTimeout:callback=>{expire=callback;return 1;},clearTimeout(){}});
+  const page=dom();const ready=dom({ready:true});
+  const pending=service.requestWebsiteDownload({evaluate:script=>{
+    if(calls++===0) {page.run(script);return new Promise(()=>{});}
+    if(calls<4) return Promise.resolve(String(page.run(script)));
+    return Promise.resolve(String(ready.run(script)));
+  }},{thumbnail:thumb});
+  tick(1800);expire();
+  assert.equal(await pending,true);assert.deepEqual(page.clicks,['下载壁纸']);assert.deepEqual(ready.clicks,['下载文件']);
+});
+test('cancellation during preparation returns false even if delegate serial subsequently increases',async()=>{
+  const {service}=runtime();const page=dom();let serial=0;
+  service.pause=async()=>{service.cancel();serial++;};
+  assert.equal(await service.requestWebsiteDownload({downloadSerial:()=>serial,evaluate:async script=>String(page.run(script))},{thumbnail:thumb}),false);
+  assert.deepEqual(page.clicks,['下载壁纸']);
 });
 test('unmatched website flow cannot submit a download',async()=>{
   const {service}=runtime();const page=dom({filmstrip:true,stripSrc:'https://cdn.example.test/different.jpeg'});
@@ -208,31 +321,46 @@ test('closing portal waits for login synchronization before catalog navigation',
 function originalHome(store,downloader){
  const home=homeHarness(store,{downloader});home.portalOpen=false;
  home.portalControl={currentUrl:()=> 'https://qishuibizhi.com/',navigate(){assert.fail('unexpected portal navigation');}};
- home.originalSource={resolve(){assert.fail('cached favorite should not need source lookup');},requestWebsiteDownload(){assert.fail('unexpected website download');},async restoreCatalog(_control,category){home.restoredCategory=category;}};
+ home.originalSource={resolve(){assert.fail('source lookup must be configured');},requestWebsiteDownload(){assert.fail('unexpected website download');},async restoreCatalog(_control,category){home.restoredCategory=category;}};
  home.reloadCount=0;home.reloadDownloads=()=>{home.reloadCount++;};return home;
 }
-test('Home cached favorite awaits successful file save before refreshing downloads without opening website',async()=>{
- let finishSave;const saved=[];const persisted=[];
- const home=originalHome({saveFavorites:async(_context,items)=>persisted.push(items.map(item=>({...item})))},{save:async(_context,url,title)=>{saved.push({url,title});await new Promise(resolve=>{finishSave=resolve;});}});
- const selected={id:'cached',title:'山水',thumbnail:thumb,url:'https://qishuibizhi.com/',originalUrl:fullUrl};home.selected=selected;home.items=[selected];home.favorites=[selected];
- const pending=home.openOriginal();assert.equal(home.originalBusy,true);assert.equal(home.reloadCount,0);assert.equal(home.portalOpen,false);assert.equal(home.messages.length,0);
- finishSave();await pending;assert.deepEqual(saved,[{url:fullUrl,title:'山水'}]);assert.equal(home.reloadCount,1);assert.equal(home.portalOpen,false);assert.equal(home.restoredCategory,'电脑壁纸');assert.equal(home.originalBusy,false);assert.equal(persisted[0][0].originalUrl,fullUrl);
+test('Home ignores cached original and inspected preview, awaits official start without claiming completion or mutating favorites',async()=>{
+ for(const oldUrl of ['', 'https://cdn.example.test/stale.jpeg']){
+  let finishStart;let directSaves=0;const events=[];
+  const home=originalHome({saveFavorites:async()=>assert.fail('Original entry must not persist preview as original')},{save:async()=>{directSaves++;throw new Error('Direct HTTP must never be attempted');}});
+  const selected={id:'favorite',title:'风景',thumbnail:thumb,url:'https://qishuibizhi.com/',originalUrl:oldUrl};
+  home.selected=selected;const items=[selected],favorites=[{...selected}],results=[{...selected}];
+  home.items=items;home.favorites=favorites;home.searchResults=results;
+  home.originalSource.resolve=async(_control,item,progress)=>{assert.equal(item,selected);events.push('resolve');progress('定位');return {matched:true,url:fullUrl};};
+  home.originalSource.requestWebsiteDownload=async(control,item)=>{
+   assert.equal(control,home.portalControl);assert.equal(item,selected);assert.equal(home.portalOpen,true);
+   assert.match(home.originalStatus,/等待官网准备/);events.push('request');return new Promise(resolve=>{finishStart=resolve;});
+  };
+  const pending=home.openOriginal();await Promise.resolve();await Promise.resolve();
+  assert.deepEqual(events,['resolve','request']);assert.equal(home.originalBusy,true);assert.equal(home.messages.length,0);assert.equal(home.reloadCount,0);
+  finishStart(true);await pending;
+  assert.equal(home.messages.at(-1),'已触发官网原图下载，请查看下载进度');assert.doesNotMatch(home.originalStatus,/已下载|完成/);
+  assert.equal(home.reloadCount,0,'onDownloaded owns download list refresh');assert.equal(home.portalOpen,true);assert.equal(home.originalBusy,false);
+  assert.equal(home.restoredCategory,undefined);assert.equal(home.items,items);assert.equal(home.favorites,favorites);assert.equal(home.searchResults,results);
+  assert.equal(selected.originalUrl,oldUrl);assert.equal(favorites[0].originalUrl,oldUrl);assert.equal(directSaves,0);
+ }
 });
-test('Home old favorite and expired cached URL recover, save, remember and restore the original category',async()=>{
- for(const expired of [false,true]){
-  const saves=[];const events=[];const stale='https://cdn.example.test/stale.jpeg';
-  const home=originalHome({saveFavorites:async(_context,items)=>{events.push('persist');assert.equal(items[0].originalUrl,fullUrl);}},{save:async(_context,url)=>{saves.push(url);if(url===stale)throw new Error('expired');events.push('saved');}});
-  const selected={id:'favorite',title:'风景',thumbnail:thumb,url:'https://qishuibizhi.com/',originalUrl:expired?stale:''};home.selected=selected;home.items=[selected];home.favorites=[{...selected}];
-  home.originalSource.resolve=async(_control,item,progress)=>{assert.equal(item.id,'favorite');events.push('resolve');progress('定位');return {matched:true,url:fullUrl};};
-  home.originalSource.restoreCatalog=async(_control,category)=>{assert.equal(category,'电脑壁纸');events.push('restore');};home.reloadDownloads=()=>{home.reloadCount++;events.push('reload');};
-  await home.openOriginal();assert.deepEqual(saves,expired?[stale,fullUrl]:[fullUrl]);assert.deepEqual(events,['resolve','saved','persist','reload','restore']);assert.equal(home.favorites[0].originalUrl,fullUrl);assert.equal(home.items[0].originalUrl,fullUrl);assert.equal(home.portalOpen,false);assert.equal(home.originalBusy,false);
+test('Home matched image without URL still requests website download and false keeps portal with manual website instructions',async()=>{
+ for(const started of [false,true]){
+  const home=originalHome({saveFavorites:async()=>assert.fail('Must not remember a preview')},{save:async()=>assert.fail('No direct native HTTP save')});
+  home.selected={id:'matching',title:'风景',thumbnail:thumb,url:'https://qishuibizhi.com/'};let requested=0;
+  home.originalSource.resolve=async()=>({matched:true,url:''});
+  home.originalSource.requestWebsiteDownload=async()=>{requested++;return started;};
+  await home.openOriginal();assert.equal(requested,1);assert.equal(home.portalOpen,true);assert.equal(home.originalBusy,false);assert.equal(home.reloadCount,0);
+  assert.equal(home.restoredCategory,undefined);assert.doesNotMatch(home.originalStatus,/已下载|完成/);
+  assert.equal(home.messages.at(-1),started?'已触发官网原图下载，请查看下载进度':'请查看官网提示，准备好后点击“下载图片”或“下载文件”');
  }
 });
 test('Home unmatched original leaves favorites intact, saves nothing and can retry',async()=>{
  const home=originalHome({saveFavorites:async()=>assert.fail('unmatched must not mutate persisted favorites')},{save:async()=>assert.fail('unmatched image must not be saved')});
  const selected={id:'missing',title:'旧图',thumbnail:thumb,url:'https://qishuibizhi.com/'};const favorites=[selected];home.selected=selected;home.items=[selected];home.favorites=favorites;let attempts=0;
- home.originalSource.resolve=async()=>{attempts++;return {matched:false,url:''};};
- await home.openOriginal();assert.equal(home.favorites,favorites);assert.equal(home.reloadCount,0);assert.equal(home.originalBusy,false);assert.equal(home.portalOpen,false);assert.match(home.messages.at(-1),/暂未找到/);
+ home.originalSource.resolve=async()=>{attempts++;return {matched:false,url:fullUrl};};
+ await home.openOriginal();assert.equal(home.favorites,favorites);assert.equal(home.reloadCount,0);assert.equal(home.originalBusy,false);assert.equal(home.portalOpen,false);assert.match(home.messages.at(-1),/缓存壁纸.*官网当前结果.*刷新列表.*官网搜索/);
  await home.openOriginal();assert.equal(attempts,2);assert.equal(home.favorites,favorites);assert.equal(home.reloadCount,0);assert.equal(home.originalBusy,false);
 });
 test('Home closePortal bounds a stuck page evaluation to 500ms after login synchronization',async()=>{

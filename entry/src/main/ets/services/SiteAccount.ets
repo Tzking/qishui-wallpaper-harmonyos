@@ -16,10 +16,7 @@ export class SiteAccount {
     return /^https:\/\/qishuibizhi\.com(?::443)?(?:[/?#][^\s\\]*|$)$/i.test(url);
   }
 
-  // Public header renderer verified in /_next/static/chunks/2smt-r6ln9c_4.js:
-  // account.user -> a.header-account.header-account-avatar, title=user.name,
-  // aria-label=user.name + ' 的个人主页'; otherwise the explicit login anchor.
-  // Inspect only public header DOM. Never inspect page internals or credential fields.
+  // Read only account identity exposed by the public responsive header.
   static buildAccountScript(): string {
     return `(() => {
       const result = { origin: location.origin, status: 'unknown', evidence: '', displayName: '', avatar: '', profileUrl: '' };
@@ -30,9 +27,6 @@ export class SiteAccount {
           const style = getComputedStyle(node);
           return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
         };
-        // Mobile CSS hides the desktop public account copy; the menu copy only
-        // exists while open. Accept that exact responsive copy, never arbitrary
-        // hidden account nodes or an explicitly hidden/transparent ancestor.
         const publicAccount = (node) => {
           if (!node) return false;
           for (let current = node; current; current = current.parentElement) {
@@ -42,7 +36,9 @@ export class SiteAccount {
               (current !== node && currentStyle.display === 'none')) return false;
           }
           if (visible(node)) return true;
-          if (!node || !node.matches('header.header > .header-inner > a.header-account:not(.is-mobile)')) return false;
+          const desktopAnchor = node.matches('header.header > .header-inner > a.header-account:not(.is-mobile)');
+          const mobileButton = node.matches('header.header > div.header-inner > button.header-account.header-account-avatar[type="button"]');
+          if (!desktopAnchor && !mobileButton) return false;
           const header = node.closest('header.header');
           const toggle = header && header.querySelector('.header-inner > button.menu-toggle');
           const style = getComputedStyle(node);
@@ -60,22 +56,38 @@ export class SiteAccount {
           trustedLink(node.getAttribute('href')) &&
           new URL(node.getAttribute('href'), location.href).pathname === '/account/login');
         const accounts = Array.from(document.querySelectorAll('a.header-account.header-account-avatar'));
-        const account = accounts.find(node => {
+        const publicAccounts = accounts.filter(node => {
           const name = (node.getAttribute('title') || '').trim();
           return publicAccount(node) && name && node.getAttribute('aria-label') === name + ' 的个人主页' &&
             trustedLink(node.getAttribute('href'));
         });
-        if (account && !guest) {
+        const mobileAccounts = Array.from(document.querySelectorAll('button.header-account.header-account-avatar'));
+        const publicMobileAccounts = mobileAccounts.filter(node => {
+          if (!node.matches('header.header > div.header-inner > button.header-account.header-account-avatar[type="button"]') ||
+            !publicAccount(node) || node.getAttribute('type') !== 'button' ||
+            node.getAttribute('aria-haspopup') !== 'dialog') return false;
+          const match = /^查看 (.+) 的账号信息$/.exec(node.getAttribute('aria-label') || '');
+          return !!(match && match[1].trim());
+        });
+        const account = publicAccounts[0];
+        const mobileAccount = publicMobileAccounts[0];
+        const names = publicAccounts.map(node => node.getAttribute('title').trim()).concat(
+          publicMobileAccounts.map(node => /^查看 (.+) 的账号信息$/.exec(node.getAttribute('aria-label'))[1].trim()));
+        if (names.some(name => name !== names[0])) return JSON.stringify(result);
+        if ((account || mobileAccount) && !guest) {
+          const name = account ? account.getAttribute('title').trim().slice(0, 80) :
+            /^查看 (.+) 的账号信息$/.exec(mobileAccount.getAttribute('aria-label'))[1].trim().slice(0, 80);
+          const identityNode = account || mobileAccount;
           result.status = 'signedIn';
           result.evidence = 'public-header-user';
-          result.displayName = account.getAttribute('title').trim().slice(0, 80);
-          result.profileUrl = new URL(account.getAttribute('href'), location.href).href;
-          const image = account.querySelector('img');
+          result.displayName = name;
+          result.profileUrl = account ? new URL(account.getAttribute('href'), location.href).href : location.origin + '/';
+          const image = identityNode.querySelector('img');
           if (image) {
             const source = image.getAttribute('src');
             if (source && trustedLink(source)) result.avatar = new URL(source, location.href).href;
           }
-        } else if (guest && !account) {
+        } else if (guest && !account && !mobileAccount) {
           result.status = 'guest';
           result.evidence = 'public-header-login';
         }

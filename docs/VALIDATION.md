@@ -1,8 +1,36 @@
 # 第二版验证记录
 
-记录起始日期：2026-11-24（Asia/Hong_Kong）。当前版本：2.2.3 / versionCode 2002003；包名：`com.qishui.wallpaper`。下文保留 2.0.0–2.2.2 的历史证据，不能据此认定 2.2.3 已完成真机验收。
+记录起始日期：2026-11-24（Asia/Hong_Kong）。当前版本：2.2.4 / versionCode 2002004；包名：`com.qishui.wallpaper`。下文保留 2.0.0–2.2.3 的历史证据。用户已同签安装 2.2.3 diagnostic；2.2.4 整合包尚未签装验收。
 
-## 2.2.3 账号与下载链路修复（2026-11-25）
+## 2.2.4 真实会话取证与修正（2026-11-25）
+
+### 同设备账号证据
+
+用户已签装的 2.2.3 diagnostic 包含 debug 与 UTF-8 文件名修复。通过 HDC/CDP 在真实官网认证会话检查到登录后的入口为 `header.header > div.header-inner > button.header-account.header-account-avatar[type=button]`，具有 `aria-label="查看 用户名 的账号信息"` 与 `aria-haspopup="dialog"`；文档不记录实际用户名。移动布局中按钮 `display:none`，header 和 menu-toggle 可见。旧脚本只查 `a.header-account`，因此官网登录后原生状态仍可为 unknown。
+
+最新版 SiteAccount 生成脚本已在同设备、同认证会话执行，返回 `signedIn / public-header-user / hasName=true`。该证据来自公开账号 DOM，未读取 Cookie、token、密码、手机号或浏览器存储；它证明脚本识别修正有效，尚不证明 2.2.4 原生账号面板、关闭网站后的同步或重启保持已通过。
+
+### 官网两阶段下载与真实委托
+
+真实网站当前为首次“下载壁纸”准备，就绪后同一主按钮变“下载图片”，旁边为“打开原文件”；旧实现只等 `.detail-save-options` 内“下载文件”，并在约 2.4 秒将准备动作误当成功。OriginalSource 现兼容新主按钮与旧二级“下载文件”，最多等待 90 秒；准备仅点击一次，通过下载 serial 和真实 delegate 确认进展，不因 JavaScript 超时重新点击可能消耗额度的按钮。
+
+已在已登录设备同一 WebView/CDP 正常点击一次准备，准备就绪后点击一次“下载图片”。WebDownloadDelegate 成功，原生下载列表新增 `汽水壁纸-36623.jpg`，显示约 1.4 MB，并有可解码缩略图。这是诊断会话上的官网按钮和原生委托落盘证据；不是 2.2.4 原生“下载原图”整合入口已安装通过的结论。本机 ignored 研究目录保存官网保存与原生下载列表截图，仅作取证参考，未随源码或发布包分发。
+
+### 原生链路、缓存与文件名修正
+
+此前首次原生下载失败确认发生在定位阶段，未发出下载请求。旧合并逻辑把缓存排在本次官网结果前，总量上限 500 条，存在旧项挤掉当前结果的风险；不能据此认定设备恰有 500 条缓存，也不能将缓存作为所有下载失败的唯一根因。现改为官网当前有效条目优先，旧缓存去重后追加，总计最多 500 条，本地收藏保留。
+
+fresh search 曾由原生直接取得 `detail-progressive-full` 后进入官网回退，说明 `image.preview` 可显示不能证明已获原图下载许可。Home 现统一先匹配同一图片再走官网权限下载链，不再信任旧 `originalUrl`、不将 preview 写入收藏 `originalUrl`；触发动作不报告完成，只有 `onDownloadFinish` 才完成。
+
+文件名标题由 120 个 JavaScript 字符改为 UTF-8 最多 200 字节，为时间戳、扩展名和 `.part` 保留 55 字节，以符合 NAME_MAX 255 字节；按 Unicode 码点截断，保留 emoji 完整。EntryAbility 仅在 `app.debug=true` 时启用 Web 调试，release 关闭；安全日志不输出地址或凭据。APK 加固与安全 API 结论沿用，未声称恢复私有协议。
+
+### 最终验证与同签安装验收
+
+2.2.4 整合后完整十文件回归套件退出 0，全套回归通过。`node tools/build.mjs --release` 退出 0，ArkTS、HAP 打包及 PackingCheck 成功。最终 release 元数据已核查：versionCode 2002004、versionName 2.2.4、debug=false；`ets/modules.abc` 为 244,444 字节，`entry/build/default/outputs/default/entry-default-unsigned.hap` 为 252,399 字节。这些构建结果不替代同签覆盖安装验收。
+
+用户仍需以原签名覆盖安装 2.2.4，不卸载、不清数据，验证：官网登录后返回原生账号面板、手动刷新和重启会话；推荐/搜索/旧收藏的原生原图入口均匹配正确图片并遵循官网权限；准备阶段不误报完成、失败与额度反馈可见；下载列表的真实文件、缩略图与系统导出；长中文/emoji 文件名；缓存更新及收藏保留。导航、角标与最终像素布局亦不能由脚本或旧截图代替验收。
+
+## 2.2.3 账号与下载链路修复（2026-11-25，历史）
 
 导航底边距由 safeBottom + 20vp 调至 +35vp，即相对 2.2.2 再上移 15vp；54vp 高度不变，footer 从 safeBottom + 91vp 调至 +106vp，保持 17vp 净空。卡片使用外层 TopEnd、内层 BottomStart 的嵌套 Stack，使尺寸标签实际位于预览图左下角；收藏位于右上角。没有把 Text.align 当成父容器定位，尺寸标签不写入文件。
 
@@ -35,7 +63,7 @@ Home.openAccount 保存登录 URL；WebPortal 的 prop watcher 与 control.navig
 
 未安装、卸载或清理设备。用户需用原签名覆盖安装并验收：导航再上移及末项无遮挡；普通/紧凑/详情的左下尺寸和右上收藏；冷启动立刻进入登录、真实验证码/登录、返回原生页/刷新/重启账号；公开与旧收藏原图、官网权限反馈、Blob 委托、下载页与系统导出。没有真实账户、目标设备 Blob 委托或本版像素布局的完成结论。
 
-## 2.2.2 鸿蒙蓝与图上尺寸（2026-11-25）
+## 2.2.2 鸿蒙蓝与图上尺寸（2026-11-25，历史）
 
 版本 2.2.2 / 2002002，保留包名 com.qishui.wallpaper 和 vendor qishui。默认 AppSettings、NavigationShellOptions、WebPortal、颜色输入均改为 #0A59F7；设置首个预设为鸿蒙蓝，旧青色仍可选择。PreferencesStore 沿用合法用户配色，不修改本地收藏、下载或账号数据。
 

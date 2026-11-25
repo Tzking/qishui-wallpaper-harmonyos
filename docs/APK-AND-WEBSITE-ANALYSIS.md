@@ -1,4 +1,4 @@
-# APK 与官网账号、下载链路研究（2.2.3）
+# APK 与官网账号、下载链路研究（2.2.4）
 
 研究日期：2026-11-25。仅使用用户提供的 APK、公开前端代码及正常浏览器交互；本轮使用 Node.js / Java，没有使用 Python。工具、缓存和反编译产物在 E 盘研究目录，未纳入源码交付。
 
@@ -46,7 +46,19 @@ Manifest 的 Application / ComponentFactory 分别为 `s.h.e.l.l.S` / `s.h.e.l.l
 
 [官方 Web 下载指南](https://raw.githubusercontent.com/openharmony/docs/master/zh-cn/application-dev/web/web-download.md) 提供 data: URL 的委托下载例子；本机 SDK 的 WebDownloadDelegate / WebDownloadItem.start 声明没有明确承诺或排除 Blob。桌面 Chrome/Edge 成功不能替代目标 ArkWeb 的 Blob 委托测试。
 
-## 本版采用的修复
+## 2.2.4 同设备证据与当前修复
+
+用户已同签安装 2.2.3 diagnostic（debug 与 UTF-8 文件名修复）。HDC/CDP 在真实认证会话确认登录后入口为 `header.header > div.header-inner > button.header-account.header-account-avatar[type=button]`，语义为 `aria-label="查看 用户名 的账号信息"`、`aria-haspopup="dialog"`；移动布局下按钮 `display:none`，header/menu-toggle 可见。旧 `a.header-account` 查询无法发现该按钮，因此官网登录后 native 可为 unknown。最新版 SiteAccount 脚本在同设备认证会话已返回 `signedIn / public-header-user / hasName=true`，未读取凭据或记录实际用户名。
+
+官网当前下载为一次“下载壁纸”准备后，同一主按钮变为“下载图片”，旁边出现“打开原文件”；旧 `.detail-save-options` 下“下载文件”只是历史分支。OriginalSource 兼容两者，等待最多 90 秒，准备仅一次，通过下载 serial 与真实委托确认进展；JavaScript 超时不会重试消耗额度的按钮，也不把约 2.4 秒的准备阶段当落盘成功。
+
+同一已登录设备 WebView/CDP 已实测一次准备、就绪后一次“下载图片”，WebDownloadDelegate 完成，原生列表新增 `汽水壁纸-36623.jpg`（约 1.4 MB）并显示可解码缩略图，既有约 4.1 MB 文件仍保留。本机 ignored 研究目录保存官网保存与原生下载列表截图，未随源码或发布包分发；文档不记录昵称、手机号、密码、Cookie 或 token。
+
+fresh search 原生读取 `detail-progressive-full` 后仍进入官方回退，证明 `image.preview` 可见不等于已获原图下载许可。Home 当前统一匹配后走官网权限链，不再信任旧 `originalUrl`、不把 preview 写为收藏 `originalUrl`，触发不报完成，只有 `onDownloadFinish` 才确认。此前首次原生失败停在缓存查找、未请求；缓存已改为官网当前有效条目优先，旧缓存去重追加且总量最多 500 条，收藏保留。
+
+文件标题按 Unicode 码点限制到 UTF-8 最多 200 字节，为时间戳、扩展名及 `.part` 留 55 字节，避免旧 120 个 JavaScript 字符在中文/emoji 下超过 NAME_MAX 255 字节。Web 调试仅 `app.debug=true` 开启，release 关闭；安全日志不输出地址或凭据。研究继续遵循官网正常安全封装与权限反馈，未恢复或冒用 APK 私有协议。
+
+## 2.2.3 采用的修复（历史，当前以 2.2.4 节为准）
 
 [SiteAccount](../entry/src/main/ets/services/SiteAccount.ets) 修复手机响应式账号识别：412px 官网关闭菜单时，桌面账号链接是 display:none；移动账号副本只在菜单打开时存在。旧脚本会稳定返回 unknown，新脚本只在可见 header、可见菜单开关和精确直系账号节点结构同时成立时接受响应式副本，仍核对官方 href、昵称/aria-label，拒绝隐藏祖先和矛盾证据。实际浏览器复验 412px 关闭/打开/再次关闭菜单与 1024px 关闭菜单均正确识别 guest。没有真实账户 signedIn 实测。
 
@@ -58,4 +70,4 @@ Manifest 的 Application / ComponentFactory 分别为 `s.h.e.l.l.S` / `s.h.e.l.l
 
 ## 仍需设备确认
 
-本轮完成源码分析、公开网页复现、服务回归和 HAP 编译。真实账户登录/验证码、退出与重启会话、ArkWeb Blob 委托落盘、沙箱下载与系统导出，以及最终导航/角标布局仍需同签名安装测试。若官网返回权限、验证码或额度错误，应以官网反馈处理，不能从 HTTP200 或原图预览成功推断已获下载许可。
+2.2.4 整合后完整十文件回归套件及 `node tools/build.mjs --release` 均退出 0，ArkTS 与 PackingCheck 成功。release 已核查 versionCode 2002004、versionName 2.2.4、debug=false，未签名 HAP 252,399 字节；完整验证见 [验证记录](VALIDATION.md)。同设备已取得账号生成脚本 signedIn 与官网两阶段操作、真实委托落盘证据，但新整合包尚未同签覆盖安装，不能标为整包实机通过。原生账号/原图入口、登录验证码、退出与重启会话、系统导出和最终布局仍待用户验收。若官网返回权限、验证码或额度错误，应以官网反馈处理，不能从 HTTP200 或原图预览成功推断已获下载许可。
