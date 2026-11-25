@@ -1,3 +1,18 @@
+// Both navigation shells and page footers share the same window-bottom geometry.
+export class NavigationLayout {
+  static readonly barHeight: number = 54;
+  static readonly bottomGap: number = 20;
+  static readonly contentGap: number = 17;
+
+  static bottomMargin(safeBottom: number): number {
+    return safeBottom + NavigationLayout.bottomGap;
+  }
+
+  static scrollInset(safeBottom: number): number {
+    return NavigationLayout.bottomMargin(safeBottom) + NavigationLayout.barHeight + NavigationLayout.contentGap;
+  }
+}
+
 @Observed
 export class NavigationShellOptions {
   index: number = 0;

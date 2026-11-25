@@ -111,7 +111,7 @@ test('public GET has bounded response, no referer/cookies/auth and compressed-by
   const { options } = state.requests[0];
   assert.equal(options.maxLimit, 5 * 1024 * 1024);
   assert.deepEqual(Object.keys(options.header), ['Accept', 'User-Agent']);
-  assert.equal(options.header['User-Agent'], 'QishuiWallpaper/2.2.0 (HarmonyOS; public-thumbnail)');
+  assert.equal(options.header['User-Agent'], 'QishuiWallpaper/2.2.1 (HarmonyOS; public-thumbnail)');
   assert.equal(options.usingCache, false);
   assert.equal(state.destroyed, 1);
   loader.forget(address(1));

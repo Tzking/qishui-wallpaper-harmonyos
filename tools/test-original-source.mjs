@@ -8,10 +8,12 @@ const root = '../entry/src/main/ets/';
 const read = p => readFileSync(new URL(root + p, import.meta.url), 'utf8');
 const catalogJS = stripTypeScriptTypes(read('services/SiteCatalog.ets').replace(/export class/g, 'class'), {mode:'transform'});
 const SiteCatalog = new Function(`${catalogJS}; return SiteCatalog;`)();
+const searchJS = stripTypeScriptTypes(read('services/SiteSearch.ets').replace(/^import .*;\r?\n/gm, '').replace(/export class/g, 'class'), {mode:'transform'});
+const SiteSearch = new Function('SiteCatalog', `${searchJS}; return SiteSearch;`)(SiteCatalog);
 const sourceJS = stripTypeScriptTypes(read('services/OriginalSource.ets').replace(/^import .*;\r?\n/gm, '').replace(/export (class|interface)/g, '$1'), {mode:'transform'});
 function runtime() {
   let now = 1000;
-  const classes = new Function('SiteCatalog','Date', `${sourceJS}; return {OriginalSource, OriginalSourceResult};`)(SiteCatalog, {now:()=>now});
+  const classes = new Function('SiteCatalog','SiteSearch','Date', `${sourceJS}; return {OriginalSource, OriginalSourceResult};`)(SiteCatalog, SiteSearch, {now:()=>now});
   const service = new classes.OriginalSource();
   service.pause = async () => { now += 200; };
   return {...classes, service, tick:ms=>{now+=ms;}, now:()=>now};
@@ -114,6 +116,20 @@ test('old favorite uses observed public title search and only returns inspected 
  const result=await service.resolve(bridge,{thumbnail:thumb,url:'https://qishuibizhi.com/',title:'风景',category:'电脑壁纸'},()=>{});
  assert.equal(result.url,fullUrl);assert.ok(routes.includes('https://qishuibizhi.com/search?word=%E9%A3%8E%E6%99%AF'));
 });
+test('favorite from a public search page selects full image results before paging to the exact original',async()=>{
+ const {service}=runtime();let opened=false,prepared=false,pages=0;const routes=[];
+ const query='风景';const prepare=SiteSearch.prepareScript(query);
+ const bridge={navigate:url=>routes.push(url),evaluate:async script=>{
+  if(script.includes('qishui-original: inspect'))return JSON.stringify(opened?{url:fullUrl,matched:true}:{url:'',matched:false});
+  if(script===prepare){prepared=true;return 'true';}
+  if(script.includes('qishui-original: open')){opened=prepared&&pages>0;return String(opened);}
+  if(script===SiteCatalog.loadMoreScript()){assert.equal(prepared,true);pages++;return 'true';}
+  if(script.includes('home-tabs'))assert.fail('A search favorite must use the public image tab, not a home category');
+  return 'false';
+ }};
+ const result=await service.resolve(bridge,{thumbnail:thumb,url:SiteSearch.url(query),title:'山水',category:''},()=>{});
+ assert.equal(result.url,fullUrl);assert.equal(prepared,true);assert.equal(pages,1);assert.deepEqual(routes,[SiteSearch.url(query)]);
+});
 test('opened matching but unavailable media yields website fallback after six seconds',async()=>{
  const {service,now}=runtime();
  const result=await service.resolve({navigate(){},evaluate:async script=>script.includes('qishui-original: inspect')?JSON.stringify({url:'',matched:true}):script.includes('qishui-original: open')?'true':'false'},{thumbnail:thumb,url:'https://qishuibizhi.com/',title:'风景',category:'手机壁纸'},()=>{});
@@ -142,7 +158,7 @@ const homeJS=stripTypeScriptTypes(`class HomeHarness {${['favorite','toggleFavor
 function homeHarness(store, options={}){
  const timers=options.timers||{setTimeout:(fn,ms)=>ms===1000?-1:setTimeout(fn,ms),clearTimeout};
  const Home=new Function('PreferencesStore','SiteCatalog','OriginalFileDownload','setTimeout','clearTimeout',`${homeJS}; return HomeHarness;`)(store,SiteCatalog,options.downloader||{save:async()=>{}},timers.setTimeout,timers.clearTimeout);
- const home=new Home();Object.assign(home,{favorites:[],items:[],favoriteBusy:false,originalBusy:false,collecting:false,accountRefreshing:false,portalClosing:false,portalOpen:true,portalUrl:'https://qishuibizhi.com/',category:'电脑壁纸',alive:true,messages:[],toast(message){this.messages.push(message);},context(){return {};},collect(){}});return home;
+ const home=new Home();Object.assign(home,{favorites:[],items:[],searchResults:[],favoriteBusy:false,originalBusy:false,collecting:false,accountRefreshing:false,portalClosing:false,portalOpen:true,portalUrl:'https://qishuibizhi.com/',category:'电脑壁纸',alive:true,messages:[],toast(message){this.messages.push(message);},context(){return {};},collect(){}});return home;
 }
 test('local favorite persistence failure restores previous list without success toast',async()=>{
  const home=homeHarness({saveFavorites:async()=>{throw new Error('disk full');}});const before=[{id:'old'}];home.favorites=before;

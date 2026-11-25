@@ -1,5 +1,5 @@
 import { HdsTabs, hdsMaterial } from '@kit.UIDesignKit';
-import { NavigationShellOptions, NavigationShellContext } from '../models/NavigationShellOptions';
+import { NavigationLayout, NavigationShellOptions, NavigationShellContext } from '../models/NavigationShellOptions';
 
 @Component
 struct ImmersiveNavigationView {
@@ -54,7 +54,7 @@ struct ImmersiveNavigationView {
       .vertical(false).barMode(BarMode.Fixed).scrollable(false)
       .animationDuration(0).barOverlap(true)
       // Keep the Tabs and focused page alive while collapsing only its tab bar.
-      .barHeight(this.options.keyboardShown ? 0 : 54)
+      .barHeight(this.options.keyboardShown ? 0 : NavigationLayout.barHeight)
       .barBackgroundColor(this.immersiveMaterial ? Color.Transparent :
         (this.options.dark ? '#A61C2026' : '#B3FFFFFF'))
       .barBackgroundBlurStyle(this.immersiveMaterial ? BlurStyle.NONE : BlurStyle.COMPONENT_THIN,
@@ -66,7 +66,7 @@ struct ImmersiveNavigationView {
           largeWidth: Math.min(480, this.options.width * 0.92)
         },
         barSideMargin: this.options.keyboardShown ? 0 : 16,
-        barBottomMargin: this.options.keyboardShown ? 0 : this.options.safeBottom + 5,
+        barBottomMargin: this.options.keyboardShown ? 0 : NavigationLayout.bottomMargin(this.options.safeBottom),
         barOpacity: this.options.keyboardShown ? 0 : 1,
         lightColor: this.options.dark ? '#66FFFFFF' : '#CCFFFFFF',
         systemMaterialEffect: {

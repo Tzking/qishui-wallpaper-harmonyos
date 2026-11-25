@@ -1,8 +1,16 @@
-# 汽水壁纸 · HarmonyOS 2.2.0
+# 汽水壁纸 · HarmonyOS 2.2.1
 
 基于 https://qishuibizhi.com/ 的 HarmonyOS Stage 应用，使用 ArkTS / ArkUI / ArkWeb。第二版将发现、瀑布流卡片、详情、本地收藏、下载管理和个性化设置放在 HAP 内由 ArkUI 实现；网站服务负责内容来源、账号与原图授权。
 
-## 2.2.0 原图下载、登录同步与界面修订
+## 2.2.1 导航上移与官网搜索
+
+- 高版本系统材质导航与 API12 回退导航统一上移 **15vp**，底边距由 safeBottom + 5 调至 safeBottom + 20；保留 54vp 高度，滚动末端留白同步增加，末项可完整滚到导航上方。
+- 发现页接入官网公开搜索，支持搜索按钮与键盘提交、清空/返回推荐、完整图片结果与分页。搜索覆盖官网图片结果，不再仅按已载入标题或当前手机/电脑频道过滤；收藏页保留本地即时文字与横竖屏筛选。
+- 关键词规范化并安全编码，快速切词、刷新、分页均隔离过期结果；提供载入、无结果、网络失败与重试反馈。官网初始空态须连续稳定至少 6 秒才确认，失败不会误报无结果；搜索结果不写入首页缓存。
+- 切换页签或系统返回会恢复已提交搜索；关闭网站或完成原图操作后返回当前搜索，搜索收藏的原图找回也使用官网完整图片页签。
+- 最终 **120/120 回归通过**，ArkTS 编译、HAP 打包与 PackingCheck 通过。官网浏览器实测完整图片结果由 18 张滚动增至 34 张；未进行 2.2.1 真机安装验收。
+
+## 2.2.0 原图下载、登录同步与界面修订（历史）
 
 - 详情中的“下载原图”实际保存文件到本机，不再只打开官网。读取官网正常详情里已展示的完整图片 URL，利用当前缩略图标识核对目标，并在网站标注分辨率时核对自然尺寸。原图保持原始字节、不重新编码；“保存预览”仍单独提供。
 - 已定位的公开原图地址写入本地收藏；持久化仅保留无查询参数、无片段与用户凭据的 HTTPS 地址。旧收藏保留原记录，下载时尝试从原频道、正常分页和官网公开标题搜索精确找回同一张图。网站删除或不再公开的内容可能无法恢复，不会用同标题其他图片替代。
@@ -80,7 +88,7 @@
 
 最低兼容与目标配置为 **HarmonyOS 5.0.0 / API 12**。本次编译环境是 **HarmonyOS 26.0.1 Beta1 / Hvigor 6.26.20**。旧版 SDK、不同设备上的运行兼容性尚未全面实测。
 
-**2.2.0 HAP 为未签名产物，需用户使用原有签名身份覆盖安装；不要卸载或清除应用数据。** 既有包名、Preferences 存储名称和下载目录保持兼容。工程不包含开发者证书、私钥或设备签名信息；本轮没有安装、卸载或清除设备数据，历史截图与 UITest 不能替代新版本实机验收。
+**2.2.1 HAP 为未签名产物，需用户使用原有签名身份覆盖安装；不要卸载或清除应用数据。** 既有包名、Preferences 存储名称和下载目录保持兼容。工程不包含开发者证书、私钥或设备签名信息；本轮没有安装、卸载或清除设备数据，历史截图与 UITest 不能替代新版本实机验收。
 
 ## 构建与测试（Windows）
 
@@ -88,7 +96,7 @@
 
 ```powershell
 node tools/build.mjs
-node --test tools/test-services.mjs tools/test-wallpaper-data-source.mjs tools/test-public-images.mjs tools/test-account.mjs tools/test-navigation.mjs tools/test-original-file.mjs tools/test-original-source.mjs
+node --test tools/test-services.mjs tools/test-wallpaper-data-source.mjs tools/test-public-images.mjs tools/test-account.mjs tools/test-navigation.mjs tools/test-original-file.mjs tools/test-original-source.mjs tools/test-search.mjs tools/test-home-search.mjs
 ```
 
 测试需要 Node.js 24，使用内置 TypeScript 类型擦除，无额外测试依赖。测试检查真实持久化、瀑布流数据源及图片服务的读写、中文/emoji、分块、失败恢复、分页通知、限流、取消、格式与大小限制等行为，不替代鸿蒙设备验证。
@@ -110,19 +118,19 @@ entry/build/default/outputs/default/entry-default-unsigned.hap
 
 ## Git 版本与交付
 
-工作目录已初始化 Git，第一版保存在 `v1.0.0` 标签及基线提交 `59cdebf`，第二版位于 `feat/native-v2` 分支，版本依次标记为 `v2.0.0`、`v2.0.1`、`v2.0.2`、`v2.1.0`、`v2.1.1`、`v2.2.0`。签名材料、研究缓存、编译输出和交付包不进入版本控制。
+工作目录已初始化 Git，第一版保存在 `v1.0.0` 标签及基线提交 `59cdebf`，第二版位于 `feat/native-v2` 分支，版本依次标记为 `v2.0.0`、`v2.0.1`、`v2.0.2`、`v2.1.0`、`v2.1.1`、`v2.2.0`、`v2.2.1`。签名材料、研究缓存、编译输出和交付包不进入版本控制。
 
-2.2.0 交付位于 `dist`：
+2.2.1 交付位于 `dist`：
 
-- `qishui-harmonyos-2.2.0-unsigned.hap`：未签名安装包。
-- `qishui-harmonyos-2.2.0-source.zip`：从 `v2.2.0` 导出的源码，不含 `.git` 或本机签名配置。
-- `qishui-harmonyos-2.2.0-history.bundle`：包括历史提交与发布标签的 Git bundle。
-- `SHA256SUMS-2.2.0.txt`：以上三个文件的 SHA-256 校验值。
+- `qishui-harmonyos-2.2.1-unsigned.hap`：未签名安装包。
+- `qishui-harmonyos-2.2.1-source.zip`：从 `v2.2.1` 导出的源码，不含 `.git` 或本机签名配置。
+- `qishui-harmonyos-2.2.1-history.bundle`：包括历史提交与发布标签的 Git bundle。
+- `SHA256SUMS-2.2.1.txt`：以上三个文件的 SHA-256 校验值。
 
 需要历史提交时可克隆：
 
 ```powershell
-git clone -b feat/native-v2 dist/qishui-harmonyos-2.2.0-history.bundle qishui-harmonyos
+git clone -b feat/native-v2 dist/qishui-harmonyos-2.2.1-history.bundle qishui-harmonyos
 ```
 
 ## 主要目录

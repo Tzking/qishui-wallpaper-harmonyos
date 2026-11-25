@@ -1,6 +1,14 @@
-# 2.2.0 数据与服务设计
+# 2.2.1 数据与服务设计
 
-## 2.2.0 原图与会话协调
+## 2.2.1 官网搜索与导航几何
+
+[SiteSearch](../entry/src/main/ets/services/SiteSearch.ets) 将 trim、空白合一及最多 100 个 Unicode 码点的关键词安全编码至官网 /search?word=。只接受官方 HTTPS origin、无 userinfo、精确路径与唯一匹配的 word。prepareScript 通过真实公开“图片”页签切换完整 feed；extractionScript 复用 SiteCatalog 抽卡，并区分 matched、empty、loading、hasMore。聚合预览不作为完整结果，分页仍操作真实滚动。没有私有 API 或浏览器存储依赖。
+
+Home 将输入草稿、提交词与 searchResults 分开；发现页仅在提交时搜索官网，不按当前频道或标题再筛选。收藏沿用本地即时文字与横竖筛选。搜索不写首页缓存；结果按 ID 合并并保留已确认原图地址。单次脚本 1.8 秒超时、有限轮询；真实空态连续至少 6 秒且没有加载/异常才确认，错误展示重试。generation 隔离过期采集和分页回调，旧任务不能清新定时器或新空态起点。页签和系统返回恢复提交词，关闭网站与原图流程返回当前查询，搜索来源的收藏定位同样准备完整图片页签。
+
+NavigationLayout 统一普通/高版本底栏：高度 54vp，底边距 safeBottom + 20vp，相比 2.2.0 上移 15vp；滚动末端为 safeBottom + 91vp，提供 17vp 净空，键盘显示时 12vp。保留观察代理与高版本接口隔离。
+
+## 2.2.0 原图与会话协调（保留）
 
 [OriginalSource](../entry/src/main/ets/services/OriginalSource.ets) 通过官网正常卡片、频道、分页及公开标题搜索定位资源。检查详情当前 aria-current 缩略图（或完整片条的位置索引），全图已完成并可见、自然尺寸与标注一致才读取 currentSrc。身份比较仅归一已知图片变换和已观察的 Huaban 回退主机；不会把处理后的比较键当下载 URL。完整原图 URL 原样传给下载器，不移除图片参数推测原图；包含签名或凭据参数的资源走官方按钮流程。generation 与有界脚本执行丢弃取消后的迟到结果，整体定位预算 24 秒，单次脚本额外限时 1.8 秒。
 
@@ -8,7 +16,7 @@
 
 Wallpaper 新增 originalUrl，旧记录默认为空。已确认 URL 仅在无查询、片段和 userinfo 的公开 HTTPS 形式下持久化，减少临时参数落盘；当前可见原图的合法公开查询仍原样用于本次文件下载。旧收藏、失效地址从官网恢复并严格核对同一图片，不会因找不到而删除收藏。收藏写入失败回滚 UI，原图元数据更新等待正在进行的收藏操作，避免失败回滚与另一个保存交叉。
 
-Home 原图准备与目录采集、账号手动刷新互斥，完成后恢复原频道。WebPortal.refreshAccount(true) 实际重载并等新文档，dismiss 等待弹窗与账号同步；Home.closePortal 等待 dismiss 后才隐藏和导航，附带关闭脚本限时 500ms。unknown 保留已有 signedIn 并注明待确认，显式新文档访客可以正常替换旧状态。
+Home 原图准备与目录采集、账号手动刷新互斥，完成后恢复当前频道或已提交搜索。WebPortal.refreshAccount(true) 实际重载并等新文档，dismiss 等待弹窗与账号同步；Home.closePortal 等待 dismiss 后才隐藏和导航，附带关闭脚本限时 500ms。unknown 保留已有 signedIn 并注明待确认，显式新文档访客可以正常替换旧状态。
 
 ## 运行结构
 
@@ -68,7 +76,7 @@ Home 保留唯一 `@State NavigationShellOptions`，模型使用 `@Observed`。�
 
 脚本校验 HTTPS 与站点主机，不读取 Cookie、浏览器存储、私有 React 状态或安全接口响应，不生成下载票据。没有独立详情链接时保存真实来源页，不构造虚假详情路由。缩略图 URL 和已加载内容都来自网页公开内容；不在源码中内置假壁纸。
 
-目录每次提取最多最近 300 张，避免无限列表达到 300 张后永远拿不到新页。原生端按 ID 合并并保留最近 500 条缓存。空列表阶段做有限重试；断网或采集失败时显示缓存/重试入口。搜索是当前已载入频道的本地过滤。
+目录每次提取最多最近 300 张，避免无限列表达到 300 张后永远拿不到新页。原生端按 ID 合并并保留最近 500 条缓存。空列表阶段做有限重试；断网或采集失败时显示缓存/重试入口。发现页搜索使用上文 SiteSearch 官网完整图片结果；收藏页在本机筛选，搜索结果不混入推荐缓存。
 
 ## 模型
 
@@ -100,7 +108,7 @@ static async saveCachedWallpapers(context: common.UIAbilityContext, items: Wallp
 
 ## 下载与文件
 
-`PublicImageLoader` 自 2.0.1 起统一通过 NetworkKit 匿名获取公开缩略图。2.0.2 引入真实应用 UA 修复，2.2.0 保留策略并更新标识为 `User-Agent: QishuiWallpaper/2.2.0 (HarmonyOS; public-thumbnail)`；不添加 Referer、Cookie 或 Authorization，保留 URL 的公开图片变换参数和原主机，不解析或绕过挑战页面。检查 HTTP 200、5 MiB 响应上限、JPEG/PNG/WebP/GIF 文件头与 5000 万源像素上限；HTTP 567 等非 200 响应不缓存，结束时释放 HTTP 资源。任务并发最多 3、排队最多 24，压缩字节 LRU 最多 8 MiB 且 48 项；不缓存共享 PixelMap。每个消费者最多解码 1024×1024 RGBA 且保持宽高比，必须释放自己的 PixelMap。
+`PublicImageLoader` 自 2.0.1 起统一通过 NetworkKit 匿名获取公开缩略图。2.0.2 引入真实应用 UA 修复，2.2.1 保留策略并更新标识为 `User-Agent: QishuiWallpaper/2.2.1 (HarmonyOS; public-thumbnail)`；不添加 Referer、Cookie 或 Authorization，保留 URL 的公开图片变换参数和原主机，不解析或绕过挑战页面。检查 HTTP 200、5 MiB 响应上限、JPEG/PNG/WebP/GIF 文件头与 5000 万源像素上限；HTTP 567 等非 200 响应不缓存，结束时释放 HTTP 资源。任务并发最多 3、排队最多 24，压缩字节 LRU 最多 8 MiB 且 48 项；不缓存共享 PixelMap。每个消费者最多解码 1024×1024 RGBA 且保持宽高比，必须释放自己的 PixelMap。
 
 UA 选择依据来自设备公开目录缓存中的实际失败 URL：4 张 hbimg 图片在匿名、原 URL 与 Accept 不变时，精确默认 UA `libcurl-agent/1.0` 均返回 HTTP 567 / TencentEdgeOne / text/html（7351 或 7352 字节）；应用 UA 均返回 HTTP 200 / WebP（依次 51858、46048、36418、56600 字节）。dtstatic 对照在两种 UA 下均为 HTTP 200 / JPEG（46511 字节）。这是一组公开缩略图的可复现网络对照，不能推断所有图片永久可用或 2.0.2 真机已经验证通过。
 

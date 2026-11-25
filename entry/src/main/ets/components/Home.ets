@@ -8,9 +8,10 @@ import { PreviewDownload } from '../services/PreviewDownload';
 import { OriginalFileDownload } from '../services/OriginalFileDownload';
 import { OriginalSource } from '../services/OriginalSource';
 import { SiteCatalog } from '../services/SiteCatalog';
+import { SiteSearch } from '../services/SiteSearch';
 import { WebPortal, PortalControl } from '../components/WebPortal';
 import { PublicThumbnail } from './PublicThumbnail';
-import { NavigationShellOptions, NavigationShellContext } from '../models/NavigationShellOptions';
+import { NavigationShellOptions, NavigationShellContext, NavigationLayout } from '../models/NavigationShellOptions';
 import { AccountProfile } from '../models/AccountProfile';
 
 interface SectionTitleContent {
@@ -21,6 +22,9 @@ interface SectionTitleContent {
 class CatalogPayload {
   items: Wallpaper[] = [];
   hasMore: boolean = true;
+  matched: boolean = false;
+  empty: boolean = false;
+  loading: boolean = false;
 }
 
 export class HomeControl {
@@ -48,6 +52,11 @@ export struct Home {
   @State @Watch('updateVisibleData') private favorites: Wallpaper[] = [];
   @State private downloads: DownloadRecord[] = [];
   @State @Watch('updateVisibleData') private keyword: string = '';
+  @State @Watch('updateVisibleData') private searchTerm: string = '';
+  @State @Watch('updateVisibleData') private searchResults: Wallpaper[] = [];
+  private searchController: TextInputController = new TextInputController();
+  private catalogGeneration: number = 0;
+  private searchEmptySince: number = 0;
   @State @Watch('updateVisibleData') private filter: string = '全部';
   @State @Watch('updateVisibleData') private category: string = '手机壁纸';
   @State private catalogLoading: boolean = true;
@@ -116,6 +125,7 @@ export struct Home {
     this.control.onShow = () => {};
     this.alive = false;
     this.originalSource.cancel();
+    this.catalogGeneration++;
     clearTimeout(this.timer);
   }
   private async restore(): Promise<void> {
@@ -177,6 +187,7 @@ export struct Home {
   private async rememberOriginal(item: Wallpaper, source: string): Promise<void> {
     item.originalUrl = source;
     this.items = this.items.map((entry: Wallpaper) => entry.id === item.id ? item : entry);
+    this.searchResults = this.searchResults.map((entry: Wallpaper) => entry.id === item.id ? item : entry);
     const until = Date.now() + 2000;
     while (this.favoriteBusy && this.alive && Date.now() < until) {
       await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
@@ -263,7 +274,7 @@ export struct Home {
       ]);
       if (closeTimer !== -1) { clearTimeout(closeTimer); }
       this.portalOpen = false;
-      const home = 'https://qishuibizhi.com/';
+      const home = this.searchTerm ? SiteSearch.url(this.searchTerm) : 'https://qishuibizhi.com/';
       if (this.portalControl.currentUrl().split('#')[0] !== home) {
         if (this.portalUrl === home) { this.portalControl.navigate(home); }
         this.portalUrl = home;
@@ -322,9 +333,13 @@ export struct Home {
       if (this.alive) { this.toast(this.originalStatus); }
     } finally {
       if (!this.portalOpen && this.alive) {
-        const home = 'https://qishuibizhi.com/';
+        const home = this.searchTerm ? SiteSearch.url(this.searchTerm) : 'https://qishuibizhi.com/';
         if (this.portalControl.currentUrl().split('#')[0] !== home) { this.portalControl.navigate(home); }
-        await this.originalSource.restoreCatalog(this.portalControl, this.category);
+        if (this.searchTerm) {
+          await this.evaluateCatalog(SiteCatalog.closeCardScript()).catch(() => '');
+        } else {
+          await this.originalSource.restoreCatalog(this.portalControl, this.category);
+        }
       }
       this.originalBusy = false;
       if (this.alive && !this.portalOpen) { this.timer = setTimeout(() => this.collect(0), 1000); }
@@ -338,7 +353,7 @@ export struct Home {
     }
     if (this.filePreview.length > 0) { this.filePreview = ''; return true; }
     if (this.detailOpen) { this.detailOpen = false; return true; }
-    if (this.tab !== 0) { this.tab = 0; return true; }
+    if (this.tab !== 0) { this.selectTab(0); return true; }
     const now = Date.now();
     if (now - this.lastBackAt < 2000) { return false; }
     this.lastBackAt = now;
@@ -346,97 +361,183 @@ export struct Home {
     return true;
   }
 
+  private catalogUrl(): string {
+    return this.searchTerm ? SiteSearch.url(this.searchTerm) : 'https://qishuibizhi.com/';
+  }
+  private queueCollect(attempt: number, delay: number): void {
+    clearTimeout(this.timer);
+    const generation = this.catalogGeneration;
+    this.timer = setTimeout(() => {
+      if (this.alive && generation === this.catalogGeneration) { this.collect(attempt); }
+    }, delay);
+  }
+  private async evaluateCatalog(script: string): Promise<string> {
+    let timer: number = -1;
+    try {
+      return await Promise.race<string>([
+        this.portalControl.evaluate(script),
+        new Promise<string>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('网站响应超时')), 1800);
+        })
+      ]);
+    } finally { if (timer !== -1) { clearTimeout(timer); } }
+  }
+  private navigateCatalog(): void {
+    const target = this.catalogUrl();
+    if (this.portalUrl !== target) { this.portalUrl = target; }
+    else if (this.portalControl.currentUrl().split('#')[0] !== target) { this.portalControl.navigate(target); }
+  }
   private onServiceLoaded(): void {
     this.serviceAttached = true;
     if (this.portalOpen || this.originalBusy) { return; }
-    this.portalControl.evaluate(SiteCatalog.categoryScript(this.category))
-      .then(() => { clearTimeout(this.timer); this.timer = setTimeout(() => this.collect(0), 800); })
-      .catch(() => this.collect(0));
+    if (this.portalControl.currentUrl().split('#')[0] !== this.catalogUrl()) {
+      this.navigateCatalog();
+      return;
+    }
+    const generation = this.catalogGeneration;
+    if (this.searchTerm) { this.queueCollect(0, 800); return; }
+    this.evaluateCatalog(SiteCatalog.categoryScript(this.category))
+      .then(() => { if (generation === this.catalogGeneration) { this.queueCollect(0, 800); } })
+      .catch(() => { if (generation === this.catalogGeneration) { this.queueCollect(0, 800); } });
   }
-  private chooseCategory(value: string): void {
-    if (this.catalogLoading || this.originalBusy || this.category === value) { return; }
-    this.category = value;
-    this.keyword = '';
+  private resetCatalog(query: string): void {
+    this.catalogGeneration++;
+    this.searchTerm = query;
+    this.searchResults = [];
+    this.searchEmptySince = 0;
     this.catalogLoading = true;
     this.catalogError = false;
     this.hasMore = true;
     clearTimeout(this.timer);
-    this.portalControl.evaluate(SiteCatalog.categoryScript(value)).then((result: string) => {
-      if (result !== 'true') { this.catalogLoading = false; this.catalogError = true; return; }
-      this.timer = setTimeout(() => this.collect(0), 1400);
-    }).catch(() => { this.catalogLoading = false; this.catalogError = true; });
+    this.navigateCatalog();
+    this.queueCollect(0, 1200);
+  }
+  private submitSearch(): void {
+    if (this.tab === 1) { this.searchController.stopEditing(); return; }
+    if (this.originalBusy || this.portalClosing) { this.toast('原图或网站正在处理中，请稍候'); return; }
+    const query = SiteSearch.normalize(this.keyword);
+    this.keyword = query;
+    this.searchController.stopEditing();
+    this.resetCatalog(query);
+  }
+  private clearSearch(): void {
+    if (this.originalBusy) { return; }
+    this.keyword = '';
+    if (this.tab === 0 && this.searchTerm) { this.resetCatalog(''); }
+  }
+  private chooseCategory(value: string): void {
+    if (this.originalBusy || this.portalClosing || (this.category === value && !this.searchTerm)) { return; }
+    this.category = value;
+    this.keyword = '';
+    this.searchController.stopEditing();
+    this.resetCatalog('');
+    // A channel change on the existing homepage has no page-end event.
+    if (this.serviceAttached && this.portalControl.currentUrl().split('#')[0] === this.catalogUrl()) {
+      this.onServiceLoaded();
+    }
   }
   private async collect(attempt: number = 0): Promise<void> {
-    if (this.collecting || !this.alive || !this.serviceAttached || this.portalOpen || this.originalBusy) { return; }
+    if (!this.alive || !this.serviceAttached || this.portalOpen || this.originalBusy) { return; }
+    if (this.collecting) { this.queueCollect(attempt, 200); return; }
     this.collecting = true;
-    let found = 0;
+    const generation = this.catalogGeneration;
+    const query = this.searchTerm;
+    const category = this.category;
+    let found: number = 0;
+    let settledEmpty: boolean = false;
     try {
       if (!/^https:\/\/(?:www\.)?qishuibizhi\.com(?:\/|$)/i.test(this.portalControl.currentUrl())) {
         throw new Error('Unexpected service origin');
       }
-      await this.portalControl.evaluate(SiteCatalog.categoryScript(this.category));
-      if (this.originalBusy) { this.collecting = false; return; }
-      let text = await this.portalControl.evaluate(SiteCatalog.extractionScript());
-      if (!this.alive) { this.collecting = false; return; }
-      if (text.startsWith('"')) { text = JSON.parse(text) as string; }
-      const payload: CatalogPayload = JSON.parse(text) as CatalogPayload;
-      if (!Array.isArray(payload.items)) { throw new Error('Invalid catalog'); }
-      const valid: Wallpaper[] = payload.items.filter((item: Wallpaper) =>
+      if (query) {
+        const ready = await this.evaluateCatalog(SiteSearch.prepareScript(query));
+        if (ready !== 'true') { throw new Error('正在准备官网搜索'); }
+      } else { await this.evaluateCatalog(SiteCatalog.categoryScript(category)); }
+      if (this.originalBusy || generation !== this.catalogGeneration) { return; }
+      let raw = await this.evaluateCatalog(query ? SiteSearch.extractionScript(query) : SiteCatalog.extractionScript());
+      if (!this.alive || generation !== this.catalogGeneration || this.originalBusy) { return; }
+      if (raw.startsWith('"')) { raw = JSON.parse(raw) as string; }
+      const payload: CatalogPayload = JSON.parse(raw) as CatalogPayload;
+      if (!Array.isArray(payload.items) || (query && (payload.matched !== true || payload.loading === true))) {
+        this.searchEmptySince = 0;
+        throw new Error('网站搜索仍在载入');
+      }
+      if (!query && this.portalControl.currentUrl().split('#')[0] !== 'https://qishuibizhi.com/') {
+        throw new Error('Catalog route changed');
+      }
+      const valid = payload.items.filter((item: Wallpaper) =>
         typeof item.id === 'string' && item.id.length > 0 && typeof item.title === 'string' &&
         typeof item.url === 'string' && /^https:\/\/(?:www\.)?qishuibizhi\.com(?:\/|$)/i.test(item.url) &&
-        typeof item.thumbnail === 'string' && /^https:\/\//i.test(item.thumbnail) && item.category === this.category);
+        typeof item.thumbnail === 'string' && /^https:\/\//i.test(item.thumbnail) &&
+        (query.length > 0 || item.category === category));
       found = valid.length;
       if (found > 0) {
-        const merged: Wallpaper[] = [...this.items];
+        const merged: Wallpaper[] = [...(query ? this.searchResults : this.items)];
         valid.forEach((item: Wallpaper) => {
           const index = merged.findIndex((entry: Wallpaper) => entry.id === item.id);
-          if (index >= 0) { item.originalUrl = merged[index].originalUrl || ''; merged[index] = item; } else { merged.push(item); }
+          if (index >= 0) { item.originalUrl = merged[index].originalUrl || ''; merged[index] = item; }
+          else { merged.push(item); }
         });
-        this.items = merged.slice(-500);
+        if (query) { this.searchResults = merged.slice(-500); }
+        else {
+          this.items = merged.slice(-500);
+          PreferencesStore.saveCachedWallpapers(this.context(), this.items).catch(() => {});
+        }
+        this.searchEmptySince = 0;
         this.catalogError = false;
         this.catalogLoading = false;
         this.hasMore = payload.hasMore !== false;
-        PreferencesStore.saveCachedWallpapers(this.context(), this.items).catch(() => {});
-      }
-    } catch (_) { /* Retry while the site's client-rendered content is loading. */ }
-    this.collecting = false;
-    clearTimeout(this.timer);
-    if (this.alive && attempt < (found > 0 ? 3 : 12)) {
-      this.timer = setTimeout(() => this.collect(attempt + 1), 1800);
-    } else {
+      } else if (query && payload.empty === true && this.searchResults.length === 0) {
+        if (this.searchEmptySince === 0) { this.searchEmptySince = Date.now(); }
+        if (Date.now() - this.searchEmptySince >= 6000) {
+          settledEmpty = true;
+          this.catalogError = false;
+          this.catalogLoading = false;
+          this.hasMore = false;
+        }
+      } else { this.searchEmptySince = 0; }
+    } catch (_) {
+      // A failed read interrupts the continuous empty-state confirmation window.
+      if (generation === this.catalogGeneration) { this.searchEmptySince = 0; }
+    } finally { this.collecting = false; }
+    if (!this.alive || generation !== this.catalogGeneration || this.originalBusy || this.portalOpen || settledEmpty) { return; }
+    if (attempt < (found > 0 ? 2 : 12)) { this.queueCollect(attempt + 1, 1200); }
+    else {
       this.catalogLoading = false;
       if (found === 0) { this.catalogError = true; }
     }
   }
   private refreshCatalog(): void {
     if (this.originalBusy) { this.toast('原图准备中，请稍候刷新'); return; }
+    this.catalogGeneration++;
     this.catalogLoading = true;
     this.catalogError = false;
+    this.searchEmptySince = 0;
     clearTimeout(this.timer);
     try {
-      this.portalControl.refresh();
-      this.timer = setTimeout(() => this.collect(0), 2500);
+      if (this.portalControl.currentUrl().split('#')[0] !== this.catalogUrl()) { this.navigateCatalog(); }
+      else { this.portalControl.refresh(); }
+      this.queueCollect(0, 1800);
     } catch (_) { this.catalogLoading = false; this.catalogError = true; }
   }
   private loadMore(): void {
-    if (this.catalogLoading || this.originalBusy) { return; }
+    if (this.catalogLoading || this.originalBusy || !this.hasMore) { return; }
     this.catalogLoading = true;
-    try {
-      clearTimeout(this.timer);
-      this.portalControl.evaluate(SiteCatalog.loadMoreScript())
-        .then(() => { this.timer = setTimeout(() => this.collect(0), 1200); })
-        .catch(() => { this.catalogLoading = false; this.catalogError = true; });
-    } catch (_) { this.catalogLoading = false; this.catalogError = true; }
+    this.catalogError = false;
+    const generation = this.catalogGeneration;
+    this.evaluateCatalog(SiteCatalog.loadMoreScript())
+      .then(() => { if (generation === this.catalogGeneration) { this.queueCollect(0, 1200); } })
+      .catch(() => { if (generation === this.catalogGeneration) { this.catalogLoading = false; this.catalogError = true; } });
   }
   private visibleItems(): Wallpaper[] {
-    const source = this.tab === 1 ? this.favorites : this.items;
-    const query = this.keyword.trim().toLowerCase();
+    const source = this.tab === 1 ? this.favorites : (this.searchTerm ? this.searchResults : this.items);
+    const query = this.tab === 1 ? this.keyword.trim().toLowerCase() : '';
     return source.filter((item: Wallpaper) => {
       const textMatch = query.length === 0 || `${item.title} ${item.category}`.toLowerCase().includes(query);
       const shapeMatch = this.filter === '全部' ||
         (this.filter === '横屏' && item.width > 0 && item.width >= item.height) ||
         (this.filter === '竖屏' && item.height > item.width);
-      return textMatch && (this.tab === 0 ? item.category === this.category : shapeMatch);
+      return textMatch && (this.tab === 0 ? (this.searchTerm.length > 0 || item.category === this.category) : shapeMatch);
     });
   }
   private updateVisibleData(): void {
@@ -466,12 +567,12 @@ export struct Home {
     return '1fr '.repeat(count).trim();
   }
   private scrollBottomInset(): number {
-    return this.keyboardShown ? 12 : this.safeBottom + 76;
+    return this.keyboardShown ? 12 : NavigationLayout.scrollInset(this.safeBottom);
   }
   private selectTab(index: number): void {
     if (index === this.tab) { return; }
     this.tab = index;
-    this.keyword = '';
+    this.keyword = index === 0 ? this.searchTerm : '';
     this.filter = '全部';
     if (index === 2) { this.reloadDownloads(); }
   }
@@ -538,29 +639,48 @@ export struct Home {
       Row({ space: 10 }) {
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(18).fontColor([this.secondary()])
-          TextInput({ text: this.keyword, placeholder: this.tab === 1 ? '搜索本地收藏' : '搜索已载入的壁纸' })
+          TextInput({ text: this.keyword, placeholder: this.tab === 1 ? '搜索本地收藏' : '搜索全站壁纸', controller: this.searchController })
             .layoutWeight(1).height(46).fontSize(14).fontColor(this.foreground()).placeholderColor(this.secondary())
             .backgroundColor(Color.Transparent).caretColor(this.settings.accentColor)
+            .maxLength(100).enterKeyType(EnterKeyType.Search)
             .onChange((value: string) => { this.keyword = value; })
+            .onSubmit(() => this.submitSearch())
+          if (this.keyword.length > 0 || (this.tab === 0 && this.searchTerm.length > 0)) {
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.xmark')).fontSize(12).fontColor([this.secondary()])
+            }.width(36).height(36).backgroundColor(Color.Transparent).accessibilityText('清空搜索')
+              .enabled(!this.originalBusy).onClick(() => this.clearSearch())
+          }
         }.layoutWeight(1).padding({ left: 16, right: 4 }).backgroundColor(this.surface()).borderRadius(23)
         if (this.tab === 0) {
+          Button('搜索').height(44).fontSize(14).padding({ left: 16, right: 16 })
+            .backgroundColor(this.settings.accentColor).fontColor(this.accentInk()).borderRadius(22)
+            .enabled(!this.originalBusy).onClick(() => this.submitSearch())
           this.IconButton(() => $r('sys.symbol.arrow_clockwise'), '刷新壁纸', () => this.refreshCatalog())
         }
       }.width('100%')
       Row({ space: 8 }) {
         ForEach(this.tab === 0 ? ['手机壁纸', '电脑壁纸', '头像'] : ['全部', '横屏', '竖屏'], (label: string) => {
           Button(label).height(40).fontSize(14).layoutWeight(1).padding({ left: 4, right: 4 })
-            .fontWeight((this.tab === 0 ? this.category : this.filter) === label ? FontWeight.Bold : FontWeight.Normal)
-            .backgroundColor((this.tab === 0 ? this.category : this.filter) === label ? this.settings.accentColor : this.surface())
-            .fontColor((this.tab === 0 ? this.category : this.filter) === label ? this.accentInk() : this.secondary())
-            .enabled(this.tab === 1 || (!this.catalogLoading && !this.originalBusy))
+            .fontWeight((this.tab === 0 ? (this.searchTerm ? '' : this.category) : this.filter) === label ? FontWeight.Bold : FontWeight.Normal)
+            .backgroundColor((this.tab === 0 ? (this.searchTerm ? '' : this.category) : this.filter) === label ? this.settings.accentColor : this.surface())
+            .fontColor((this.tab === 0 ? (this.searchTerm ? '' : this.category) : this.filter) === label ? this.accentInk() : this.secondary())
+            .enabled(this.tab === 1 || !this.originalBusy)
             .onClick(() => { if (this.tab === 0) { this.chooseCategory(label); } else { this.filter = label; } })
         })
         Text(`${this.visibleItems().length} 张`).fontSize(12).fontColor(this.secondary())
       }.width('100%')
+      if (this.tab === 0 && this.searchTerm.length > 0) {
+        Row({ space: 8 }) {
+          Text(`全站搜索 · ${this.searchTerm}`).fontSize(12).fontColor(this.secondary()).layoutWeight(1)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Button('返回推荐').fontSize(12).height(32).backgroundColor(Color.Transparent).fontColor(this.settings.accentColor)
+            .enabled(!this.originalBusy).onClick(() => this.clearSearch())
+        }.width('100%')
+      }
       if (this.tab === 0 && this.catalogError) {
         Row({ space: 10 }) {
-          Text(this.items.length > 0 ? '当前显示缓存，连接恢复后可刷新' : '暂时未获取到壁纸，请刷新或前往网站服务')
+          Text(this.searchTerm ? '搜索暂未完成，请检查网络后重试' : (this.items.length > 0 ? '当前显示缓存，连接恢复后可刷新' : '暂时未获取到壁纸，请刷新或前往网站服务'))
             .fontSize(12).fontColor(this.secondary()).layoutWeight(1)
           Button('重试').fontSize(12).height(36).backgroundColor(this.surface()).fontColor(this.foreground())
             .onClick(() => this.refreshCatalog())
@@ -577,11 +697,14 @@ export struct Home {
       } else if (this.catalogLoading && this.tab === 0) {
         Column({ space: 16 }) {
           LoadingProgress().width(40).height(40).color(this.settings.accentColor)
-          Text('正在发现新鲜壁纸…').fontSize(15).fontColor(this.secondary())
+          Text(this.searchTerm ? '正在搜索全站壁纸…' : '正在发现新鲜壁纸…').fontSize(15).fontColor(this.secondary())
         }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)
       } else {
-        this.EmptyState($r('sys.symbol.heart'), this.tab === 1 ? '把喜欢的留在这里' : '还没有匹配的壁纸',
-          this.tab === 1 ? '在壁纸上轻点爱心，随时回来看看。' : '试试其他关键词，或刷新后重新载入。')
+        this.EmptyState($r('sys.symbol.magnifyingglass'), this.tab === 1 ?
+          (this.keyword.trim() ? '收藏中没有匹配结果' : '把喜欢的留在这里') :
+          (this.catalogError ? '暂时无法获取结果' : '没有找到相关壁纸'),
+          this.tab === 1 ? (this.keyword.trim() ? '换个关键词，或清空搜索查看全部收藏。' : '在壁纸上轻点爱心，随时回来看看。') :
+          (this.catalogError ? '可点击重试，搜索词与收藏会保留。' : '试试更简短的关键词，或返回推荐继续发现。'))
       }
       if (this.visibleItems().length === 0) { this.CollectionFooter() }
     }.padding({ top: 12, left: 16, right: 16 }).width('100%').height('100%')
@@ -595,7 +718,7 @@ export struct Home {
             .height(44).layoutWeight(1).fontColor(this.foreground()).backgroundColor(this.surface())
             .enabled(!this.catalogLoading && this.hasMore).onClick(() => this.loadMore())
           Button('网站服务').height(44).fontColor(this.secondary()).backgroundColor(Color.Transparent)
-            .onClick(() => this.openPortal('https://qishuibizhi.com/'))
+            .onClick(() => this.openPortal(this.catalogUrl()))
         }.width('100%')
       }
     }.width('100%').padding({ top: 12, bottom: this.scrollBottomInset() })
@@ -777,7 +900,7 @@ export struct Home {
         this.ServiceRow('意见反馈', '告诉我们你的想法', 'https://qishuibizhi.com/feedback')
         Text('本地收藏与外观设置保存在本机。账号、原图权限及云端数据由汽水网站提供。')
           .fontSize(12).fontColor(this.secondary()).lineHeight(20).width('100%').padding({ top: 16, bottom: 12 })
-        Text('汽水壁纸 · 2.2.0').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
+        Text('汽水壁纸 · 2.2.1').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
       }.padding({ left: 20, right: 20, bottom: this.scrollBottomInset() }).width('100%')
     }.scrollBar(BarState.Off).width('100%').height('100%')
   }
@@ -858,7 +981,7 @@ export struct Home {
           .backgroundBlurStyle(BlurStyle.COMPONENT_THIN, { colorMode: this.dark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
           .border({ width: 0.5, color: this.dark() ? '#30FFFFFF' : '#B3FFFFFF' })
           .shadow({ radius: 16, color: this.dark() ? '#44000000' : '#120C2438', offsetY: 4 })
-          .margin({ bottom: this.safeBottom + 5 })
+          .margin({ bottom: NavigationLayout.bottomMargin(this.safeBottom) })
       }
     }.width('100%').height('100%')
   }

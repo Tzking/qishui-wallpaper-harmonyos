@@ -7,6 +7,7 @@ import { test } from 'node:test';
 const root = '../entry/src/main/ets/';
 const home = readFileSync(new URL(`${root}components/Home.ets`, import.meta.url), 'utf8');
 const model = readFileSync(new URL(`${root}models/NavigationShellOptions.ets`, import.meta.url), 'utf8');
+const immersive = readFileSync(new URL(`${root}components/ImmersiveNavigation.ets`, import.meta.url), 'utf8');
 function method(name) {
   const match = new RegExp(`^  (?:private )?${name}\\(`, 'm').exec(home);
   assert.ok(match, `Actual Home method ${name} exists`);
@@ -21,10 +22,24 @@ function method(name) {
   return home.slice(match.index, end);
 }
 const methods = ['aboutToAppear', 'syncNavigationOptions', 'selectTab', 'updateVisibleData',
-  'dark', 'foreground', 'secondary', 'accentInk', 'onBackPress'].map(method).join('\n');
+  'dark', 'foreground', 'secondary', 'accentInk', 'onBackPress', 'scrollBottomInset'].map(method).join('\n');
 const js = stripTypeScriptTypes(`${model.replace(/^@Observed\s*$/gm, '').replace(/export class/g, 'class')}
 class HomeHarness { ${methods} }`, { mode: 'transform', sourceUrl: 'qishui-navigation.ts' });
-const { NavigationShellOptions, NavigationShellContext, HomeHarness } = new Function('setTimeout', `${js}\nreturn { NavigationShellOptions, NavigationShellContext, HomeHarness };`)(() => 1);
+const { NavigationLayout, NavigationShellOptions, NavigationShellContext, HomeHarness } = new Function('setTimeout', `${js}\nreturn { NavigationLayout, NavigationShellOptions, NavigationShellContext, HomeHarness };`)(() => 1);
+
+function immersiveExpression(pattern) {
+  const match = pattern.exec(immersive);
+  assert.ok(match, `Actual immersive layout expression matches ${pattern}`);
+  return new Function('NavigationLayout', `return function() { return ${match[1]}; };`)(NavigationLayout);
+}
+const immersiveHeight = immersiveExpression(/\.barHeight\(([^\n]+)\)/);
+const immersiveMargin = immersiveExpression(/barBottomMargin: ([^\n]+),/);
+const immersiveOpacity = immersiveExpression(/barOpacity: ([^\n]+),/);
+const fallbackMargin = /\.margin\(\{ bottom: ([^\n]+) \}\)/g;
+const basicShell = home.slice(home.indexOf('  private BasicNavigationShell('), home.indexOf('\n  build()'));
+const fallbackMatch = [...basicShell.matchAll(fallbackMargin)];
+assert.equal(fallbackMatch.length, 1, 'Fallback navigation has one bottom margin');
+const basicMargin = new Function('NavigationLayout', `return function() { return ${fallbackMatch[0][1]}; };`)(NavigationLayout);
 function createHome(wrapOptions = value => value) {
   const instance = new HomeHarness();
   Object.assign(instance, {
@@ -45,6 +60,53 @@ function createHome(wrapOptions = value => value) {
   instance.aboutToAppear();
   return instance;
 }
+
+test('both navigation bars rise 15vp and footers clear the bar with safeBottom counted once', () => {
+  assert.equal(NavigationLayout.barHeight, 54);
+  assert.equal(NavigationLayout.bottomGap, 20);
+  assert.equal(NavigationLayout.contentGap, 17);
+  const home = createHome();
+  for (const safeBottom of [0, 16, 28, 48]) {
+    home.safeBottom = safeBottom;
+    home.syncNavigationOptions();
+    const child = { options: home.navigationOptions };
+    const margin = immersiveMargin.call(child);
+    assert.equal(margin, safeBottom + 20);
+    assert.equal(margin - (safeBottom + 5), 15, 'Lift is independent of system safe area');
+    assert.equal(basicMargin.call(home), margin, 'Fallback and immersive bars align');
+    assert.equal(immersiveHeight.call(child), 54);
+    assert.equal(home.scrollBottomInset(), safeBottom + 91);
+    assert.equal(home.scrollBottomInset() - margin - immersiveHeight.call(child), 17,
+      'Footer has 17vp clearance above the bar without adding safeBottom twice');
+  }
+});
+
+test('keyboard collapses immersive navigation and keeps only the small content inset', () => {
+  const home = createHome();
+  for (const safeBottom of [0, 28, 48]) {
+    Object.assign(home, { safeBottom, keyboardShown: true });
+    home.syncNavigationOptions();
+    const child = { options: home.navigationOptions };
+    assert.equal(immersiveHeight.call(child), 0);
+    assert.equal(immersiveMargin.call(child), 0);
+    assert.equal(immersiveOpacity.call(child), 0);
+    assert.equal(home.scrollBottomInset(), 12);
+    home.keyboardShown = false;
+    home.syncNavigationOptions();
+    assert.equal(immersiveHeight.call(child), 54);
+    assert.equal(immersiveMargin.call(child), safeBottom + 20);
+    assert.equal(immersiveOpacity.call(child), 1);
+    assert.equal(home.scrollBottomInset(), safeBottom + 91);
+  }
+  assert.match(basicShell, /if \(!this\.keyboardShown\)/, 'Fallback is hidden while keyboard is shown');
+});
+
+test('builder retains plain context and observed ObjectLink options', () => {
+  assert.match(model, /@Observed\s+export class NavigationShellOptions/);
+  assert.doesNotMatch(model, /@Observed\s+export class NavigationShellContext/);
+  assert.match(immersive, /@ObjectLink options: NavigationShellOptions/);
+  assert.match(immersive, /options: context\.options/);
+});
 
 test('captured builder options update on the first direct 我的 click, without clicking 发现', () => {
   const home = createHome();

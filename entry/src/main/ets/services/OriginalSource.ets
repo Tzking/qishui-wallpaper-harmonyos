@@ -1,5 +1,6 @@
 import { Wallpaper } from '../models/Wallpaper';
 import { SiteCatalog } from './SiteCatalog';
+import { SiteSearch } from './SiteSearch';
 
 export interface OriginalBridge {
   evaluate(script: string): Promise<string>;
@@ -163,7 +164,12 @@ export class OriginalSource {
     let openedAt: number = opened ? Date.now() : 0;
     let searched: boolean = false;
     let categoryReady = opened;
+    let searchQuery: string = '';
     if (!opened) {
+      const search = item.url.match(/^https:\/\/(?:www\.)?qishuibizhi\.com\/search\?(?:[^#]*&)?word=([^&#]*)/i);
+      if (search) {
+        try { searchQuery = SiteSearch.normalize(decodeURIComponent(search[1].replace(/\+/g, ' '))); } catch (_) {}
+      }
       if (!/^https:\/\/(?:www\.)?qishuibizhi\.com(?:\/|$)/i.test(item.url)) { throw new Error('壁纸来源地址无效'); }
       control.navigate(item.url);
     }
@@ -171,7 +177,10 @@ export class OriginalSource {
     let nextPageAt: number = Date.now() + 1600;
     while (active()) {
       if (!opened) {
-        if (!categoryReady) {
+        if (searchQuery) {
+          categoryReady = await this.evaluate(control, SiteSearch.prepareScript(searchQuery)) === 'true';
+          if (generation !== this.generation) { throw new Error('已取消原图查找'); }
+        } else if (!categoryReady) {
           const category = ['手机壁纸', '电脑壁纸', '头像'].includes(item.category) ? item.category : '手机壁纸';
           categoryReady = await this.evaluate(control, SiteCatalog.categoryScript(category)) === 'true';
           if (generation !== this.generation) { throw new Error('已取消原图查找'); }
@@ -181,7 +190,8 @@ export class OriginalSource {
         if (opened) { openedAt = Date.now(); }
         if (!opened && !searched && pages >= 3 && item.title.trim().length > 1) {
           // This route is emitted by the site's public search form (word, max 100).
-          control.navigate(`https://qishuibizhi.com/search?word=${encodeURIComponent(item.title.trim().slice(0, 100))}`);
+          searchQuery = SiteSearch.normalize(item.title);
+          control.navigate(SiteSearch.url(searchQuery));
           searched = true;
           categoryReady = true;
           pages = 0;
