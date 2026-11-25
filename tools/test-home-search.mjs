@@ -60,6 +60,7 @@ function harness(options = {}) {
     searchController: { stopEditing() { home.stopped++; } },
     toast(message) { this.messages.push(message); }, context() { return {}; }, reloadDownloads() {},
     portalControl: {
+      downloadSnapshot: () => ({ state: 'idle', attempt: 0, serial: 0, received: 0, total: 0, percent: -1, failure: '', path: '' }),
       currentUrl: () => home.portalUrl,
       navigate: value => routes.push(value), refresh: () => routes.push('refresh'),
       evaluate(script) {
@@ -321,7 +322,7 @@ test('closing website services returns to the committed query after login synchr
   assert.ok(h.scripts.includes('catalog:close-card')); assert.equal(h.timers.size, 0);
 });
 
-test('failed original lookup restores committed search even when the selection has an old original URL', async () => {
+test('failed original lookup preserves current DOM and committed search even with an old original URL', async () => {
   for (const oldUrl of ['', 'https://images.example.test/full.png']) {
     let restoredCategory = false;
     const h = harness({ evaluate: async () => 'true', downloader: { save: async () => assert.fail('Old URLs cannot bypass the website') } });
@@ -337,28 +338,36 @@ test('failed original lookup restores committed search even when the selection h
       requestWebsiteDownload: async () => assert.fail('Failed source lookup must not start a website download')
     };
     await home.openOriginal();
-    assert.deepEqual(h.routes, [SiteSearch.url('desktop landscape')]); assert.equal(restoredCategory, false);
-    assert.ok(h.scripts.includes('catalog:close-card')); assert.equal(home.originalBusy, false); assert.equal(home.portalOpen, false);
+    assert.deepEqual(h.routes, []); assert.equal(restoredCategory, false);
+    assert.ok(!h.scripts.includes('catalog:close-card')); assert.equal(home.originalBusy, false); assert.equal(home.portalOpen, false);
+    assert.equal(home.originalNeedsAction, true);
     assert.equal(home.searchTerm, 'desktop landscape'); assert.equal(home.keyword, 'unfinished draft');
-    assert.equal(h.timers.get(home.timer).delay, 1000);
+    assert.equal(h.timers.size, 0);
     assert.equal(home.searchResults, results); assert.equal(home.favorites, favorites);
     assert.equal(home.messages.at(-1), 'Original temporarily unavailable');
   }
 });
 
-test('official download preserves search results and returns to the same committed query when portal closes', async () => {
+test('completed background download restores committed search without opening portal or moving selected search result', async () => {
   const h = harness({ evaluate: async () => 'true' }); const { home } = h;
   const selected = wallpaper('search-selection', { originalUrl: 'https://images.example.test/stale.png' });
   const results = [wallpaper('before'), selected, wallpaper('after')];
   home.selected = selected; home.searchResults = results; home.searchTerm = '风景'; home.keyword = 'unfinished draft';
-  home.portalControl.currentUrl = () => 'https://qishuibizhi.com/search?word=%E9%A3%8E%E6%99%AF';
-  home.portalControl.dismiss = async () => {};
+  home.portalControl.currentUrl = () => 'https://qishuibizhi.com/wallpaper/selected';
+  const completion = deferred(); let reloads = 0;
+  home.reloadDownloads = () => { reloads++; };
   home.originalSource = { resolve: async () => ({ matched: true, url: '' }),
-    requestWebsiteDownload: async () => true, restoreCatalog: async () => assert.fail('Search must retain its route') };
-  await home.openOriginal();
-  assert.equal(home.portalOpen, true); assert.equal(home.searchResults, results); assert.equal(h.routes.length, 0);
-  assert.equal(home.messages.at(-1), '已触发官网原图下载，请查看下载进度');
-  await home.closePortal();
+    requestWebsiteDownload: async () => true, waitDownload: () => completion.promise,
+    restoreCatalog: async () => assert.fail('Search must retain its route') };
+  const pending = home.openOriginal(); await flush();
+  assert.equal(home.portalOpen, false); assert.equal(home.originalBusy, true);
+  assert.equal(home.searchResults, results); assert.equal(h.routes.length, 0); assert.equal(reloads, 0);
+  assert.equal(home.messages.length, 0);
+  completion.resolve({ state: 'completed', path: '/files/original.png' }); await pending;
+  assert.deepEqual(h.routes, [SiteSearch.url('风景')]); assert.ok(h.scripts.includes('catalog:close-card'));
+  assert.equal(home.messages.at(-1), '原图已下载'); assert.equal(home.originalSavedPath, '/files/original.png');
+  assert.equal(home.originalBusy, false); assert.equal(reloads, 1); assert.equal(home.originalNeedsAction, false);
+  assert.equal(h.timers.get(home.timer).delay, 1000);
   assert.equal(home.portalOpen, false); assert.equal(home.searchResults, results);
   assert.equal(home.searchTerm, '风景'); assert.equal(home.keyword, 'unfinished draft');
   assert.deepEqual(home.visibleItems().map(item => item.id), ['before', 'search-selection', 'after']);

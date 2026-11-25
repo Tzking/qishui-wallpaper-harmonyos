@@ -2,10 +2,22 @@ import { Wallpaper } from '../models/Wallpaper';
 import { SiteCatalog } from './SiteCatalog';
 import { SiteSearch } from './SiteSearch';
 
+export class OriginalDownloadSnapshot {
+  state: 'idle' | 'downloading' | 'completed' | 'failed' = 'idle';
+  attempt: number = 0;
+  serial: number = 0;
+  received: number = 0;
+  total: number = 0;
+  percent: number = 0;
+  failure: string = '';
+  path: string = '';
+}
+
 export interface OriginalBridge {
   evaluate(script: string): Promise<string>;
   navigate(url: string): void;
   readonly downloadSerial?: () => number;
+  readonly downloadSnapshot?: () => OriginalDownloadSnapshot;
 }
 
 export class OriginalSourceResult {
@@ -242,12 +254,49 @@ export class OriginalSource {
     }
   }
 
+  // Observe the delegate only: this method never clicks or retries the website.
+  async waitDownload(control: OriginalBridge, baselineSerial: number,
+    cancel: () => boolean = () => false,
+    onProgress: (snapshot: OriginalDownloadSnapshot) => void = () => {},
+    baselineAttempt: number = -1): Promise<OriginalDownloadSnapshot> {
+    const generation = this.generation;
+    const deadline = Date.now() + 180000;
+    let observed = new OriginalDownloadSnapshot();
+    let attempt: number = 0;
+    const failed = (message: string): OriginalDownloadSnapshot => {
+      const result = new OriginalDownloadSnapshot();
+      result.state = 'failed';
+      result.attempt = observed.attempt;
+      result.serial = observed.serial;
+      result.failure = message;
+      return result;
+    };
+    if (!control.downloadSnapshot) { return failed('下载状态不可用，请打开官网处理'); }
+    while (Date.now() < deadline) {
+      if (generation !== this.generation || cancel()) { return failed('已取消下载等待'); }
+      observed = control.downloadSnapshot();
+      if (observed.serial > baselineSerial || (baselineAttempt >= 0 && observed.attempt > baselineAttempt)) {
+        if (attempt > 0 && observed.attempt !== attempt) { return failed('下载任务已变化，请在下载页查看'); }
+        attempt = observed.attempt;
+        onProgress(observed);
+        if (observed.state === 'completed' || observed.state === 'failed') { return observed; }
+      }
+      await this.pause();
+    }
+    return failed('下载等待超时，请在下载页查看或打开官网处理');
+  }
+
   async requestWebsiteDownload(control: OriginalBridge, item: Wallpaper): Promise<boolean> {
     const generation = this.generation;
     const deadline = Date.now() + 90000;
     const initialSerial = control.downloadSerial ? control.downloadSerial() : 0;
+    const initialAttempt = control.downloadSnapshot ? control.downloadSnapshot().attempt : -1;
     let primaryAttempted: boolean = false;
     while (generation === this.generation && Date.now() < deadline) {
+      if (control.downloadSnapshot) {
+        const snapshot = control.downloadSnapshot();
+        if (snapshot.attempt > initialAttempt && snapshot.state === 'failed') { return false; }
+      }
       if (control.downloadSerial && control.downloadSerial() > initialSerial) { return true; }
       const allowPrepare = !primaryAttempted;
       // Evaluation may time out after the page already clicked the quota-bearing

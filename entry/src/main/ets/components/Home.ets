@@ -5,7 +5,10 @@ import { WallpaperDataSource } from '../models/WallpaperDataSource';
 import { PreferencesStore } from '../services/PreferencesStore';
 import { DownloadStore, DownloadRecord } from '../services/DownloadStore';
 import { PreviewDownload } from '../services/PreviewDownload';
-import { OriginalSource } from '../services/OriginalSource';
+import { OriginalSource, OriginalDownloadSnapshot } from '../services/OriginalSource';
+import { DownloadManager } from './DownloadManager';
+import { HdImagePreview } from './HdImagePreview';
+import { AccountAvatar } from './AccountAvatar';
 import { SiteCatalog } from '../services/SiteCatalog';
 import { SiteSearch } from '../services/SiteSearch';
 import { WebPortal, PortalControl } from '../components/WebPortal';
@@ -70,14 +73,18 @@ export struct Home {
   @State private originalBusy: boolean = false;
   @State private originalStatus: string = '';
   @State private originalItemId: string = '';
+  @State private originalNeedsAction: boolean = false;
+  @State private originalSavedPath: string = '';
   @State private favoriteBusy: boolean = false;
   @State private accountUncertain: boolean = false;
   private portalClosing: boolean = false;
   private originalSource: OriginalSource = new OriginalSource();
-  @State private colorInput: string = '#0A59F7';
+  @State private colorInput: string = '#FF2442';
   @State @Watch('syncNavigationOptions') private viewportWidth: number = 390;
   @State private navigationOptions: NavigationShellOptions = new NavigationShellOptions();
   @State private filePreview: string = '';
+  @State private filePreviewName: string = '';
+  @State private filePreviewSize: number = 0;
   private navigationContext: NavigationShellContext = new NavigationShellContext();
   private portalControl: PortalControl = new PortalControl();
   private cardSource: WallpaperDataSource = new WallpaperDataSource();
@@ -285,6 +292,8 @@ export struct Home {
     if (this.originalBusy) { return; }
     const item = this.selected;
     this.originalBusy = true;
+    this.originalNeedsAction = false;
+    this.originalSavedPath = '';
     this.originalItemId = item.id;
     this.originalStatus = '正在准备原图…';
     clearTimeout(this.timer);
@@ -302,19 +311,33 @@ export struct Home {
       if (!result.matched) {
         throw new Error('这条缓存壁纸未在官网当前结果中找到，请刷新列表或前往官网搜索，收藏仍保留');
       }
-      // The inspected image can be a preview. Only the website authorizes its original download.
-      this.portalOpen = true;
-      this.originalStatus = '正在等待官网准备下载文件…';
+      // Keep the authorized website session mounted behind the native detail.
+      const baseline = this.portalControl.downloadSnapshot();
+      this.originalStatus = '正在准备下载文件，可继续浏览…';
       const started = await this.originalSource.requestWebsiteDownload(this.portalControl, item);
       if (!this.alive) { return; }
-      this.originalStatus = started ? '已触发官网原图下载，请查看下载进度' :
-        '请查看官网提示，准备好后点击“下载图片”或“下载文件”';
-      this.toast(this.originalStatus);
+      if (!started) {
+        const latest = this.portalControl.downloadSnapshot();
+        throw new Error(latest.attempt > baseline.attempt && latest.failure ? latest.failure :
+          '未能开始下载，可能需要登录、验证或检查下载额度，请打开官网处理');
+      }
+      const saved = await this.originalSource.waitDownload(this.portalControl, baseline.serial,
+        () => !this.alive, (snapshot: OriginalDownloadSnapshot) => {
+          if (!this.alive) { return; }
+          this.originalStatus = snapshot.percent >= 0 ? `正在下载原图 ${snapshot.percent}%` : '正在下载原图…';
+        }, baseline.attempt);
+      if (!this.alive) { return; }
+      if (saved.state !== 'completed') { throw new Error(saved.failure || '原图下载未完成，请重试'); }
+      this.originalSavedPath = saved.path;
+      this.reloadDownloads();
+      this.originalStatus = '原图已下载，可高清预览或在“下载”中管理';
+      this.toast('原图已下载');
     } catch (error) {
       this.originalStatus = (error as Error).message || '原图下载失败，请重试';
+      this.originalNeedsAction = true;
       if (this.alive) { this.toast(this.originalStatus); }
     } finally {
-      if (!this.portalOpen && this.alive) {
+      if (!this.portalOpen && !this.originalNeedsAction && this.alive) {
         const home = this.searchTerm ? SiteSearch.url(this.searchTerm) : 'https://qishuibizhi.com/';
         if (this.portalControl.currentUrl().split('#')[0] !== home) { this.portalControl.navigate(home); }
         if (this.searchTerm) {
@@ -324,8 +347,26 @@ export struct Home {
         }
       }
       this.originalBusy = false;
-      if (this.alive && !this.portalOpen) { this.timer = setTimeout(() => this.collect(0), 1000); }
+      if (this.alive && !this.portalOpen && !this.originalNeedsAction) {
+        this.timer = setTimeout(() => this.collect(0), 1000);
+      }
     }
+  }
+  private openOriginalHelp(): void {
+    if (this.originalBusy) { return; }
+    if (/^https:\/\/(?:www\.)?qishuibizhi\.com(?:\/|$)/i.test(this.portalControl.currentUrl())) {
+      this.portalOpen = true;
+    } else { this.openPortal('https://qishuibizhi.com/'); }
+  }
+  private previewDownload(record: DownloadRecord): void {
+    this.filePreviewName = record.name;
+    this.filePreviewSize = record.size;
+    this.filePreview = record.path;
+  }
+  private previewOriginal(): void {
+    const record = this.downloads.find((entry: DownloadRecord) => entry.path === this.originalSavedPath);
+    if (record) { this.previewDownload(record); }
+    else { this.toast('文件已被移除，请重新下载'); }
   }
 
   onBackPress(): boolean {
@@ -727,47 +768,15 @@ export struct Home {
   }
   @Builder
   private DownloadPage() {
-    Column({ space: 18 }) {
-      Row() {
-        this.SectionTitle({ title: '下载', subtitle: `${this.downloads.length} 个文件 · 喜欢的画面，随时可用` })
-        this.IconButton(() => $r('sys.symbol.arrow_clockwise'), '刷新下载列表', () => this.reloadDownloads())
-      }.padding({ top: 18 }).width('100%')
-      if (this.originalBusy) {
-        Row({ space: 12 }) {
-          LoadingProgress().width(22).height(22).color(this.settings.accentColor)
-          Text(this.originalStatus).fontSize(13).fontColor(this.foreground()).layoutWeight(1)
-        }.width('100%').padding(16).backgroundColor(this.surface()).borderRadius(20)
-      }
-      if (this.downloads.length === 0) {
-        this.EmptyState($r('sys.symbol.arrow_down_circle'), '让喜欢的壁纸触手可及',
-          '在壁纸详情中轻点“下载原图”。\n下载完成后，可离线查看或导出到系统文件。')
-        Text('文件保存在应用内，卸载前请先导出。').fontSize(12).fontColor(this.secondary())
-          .padding({ bottom: this.scrollBottomInset() })
-      } else {
-        List({ space: 12 }) {
-          ForEach(this.downloads, (record: DownloadRecord) => {
-            ListItem() {
-              Row({ space: 14 }) {
-                Image(`file://${record.path}`).width(64).height(80).objectFit(ImageFit.Cover).borderRadius(14)
-                  .backgroundColor(this.line()).accessibilityText('查看已下载的壁纸')
-                  .onClick(() => { this.filePreview = record.path; })
-                Column({ space: 7 }) {
-                  Text(record.name).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.foreground())
-                    .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(DownloadStore.sizeLabel(record.size)).fontSize(12).fontColor(this.secondary())
-                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                Button('导出').height(44).fontSize(13).backgroundColor(this.settings.accentColor)
-                  .fontColor(this.accentInk()).onClick(() => this.exportFile(record))
-              }.padding(14).width('100%').backgroundColor(this.surface()).borderRadius(24)
-            }
-          }, (record: DownloadRecord) => record.path)
-          ListItem() {
-            Text('文件保存在应用内，卸载前请先导出。').fontSize(12).fontColor(this.secondary())
-              .width('100%').padding({ top: 8, bottom: this.scrollBottomInset() })
-          }
-        }.layoutWeight(1).width('100%').scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
-      }
-    }.padding({ left: 20, right: 20 }).width('100%').height('100%')
+    DownloadManager({ records: this.downloads, accentColor: this.settings.accentColor, dark: this.dark(),
+      bottomInset: this.scrollBottomInset(), originalBusy: this.originalBusy, originalStatus: this.originalStatus,
+      onRefresh: () => this.reloadDownloads(), onExport: (record: DownloadRecord) => this.exportFile(record),
+      onPreview: (record: DownloadRecord) => this.previewDownload(record), onDeleted: () => {
+        this.reloadDownloads();
+        if (!this.downloads.some((record: DownloadRecord) => record.path === this.originalSavedPath)) {
+          this.originalSavedPath = '';
+        }
+      } })
   }
   @Builder
   private SettingsHeading(label: string) {
@@ -792,14 +801,8 @@ export struct Home {
         Row() { this.SectionTitle({ title: '我的空间', subtitle: '把汽水，调成你喜欢的样子' }) }.padding({ top: 18, bottom: 16 })
         Column({ space: 14 }) {
           Row({ space: 14 }) {
-            if (this.account.avatar.length > 0 && !this.accountAvatarFailed) {
-              Image(this.account.avatar).width(52).height(52).objectFit(ImageFit.Cover).borderRadius(26)
-                .accessibilityText('账号头像').onError(() => { this.accountAvatarFailed = true; })
-            } else {
-              Stack() {
-                SymbolGlyph($r('sys.symbol.person_fill')).fontSize(26).fontColor([this.settings.accentColor])
-              }.width(52).height(52).borderRadius(26).backgroundColor(this.pageBackground())
-            }
+            AccountAvatar({ url: this.account.avatar, identity: `${this.account.profileUrl}|${this.account.displayName}`, diameter: 52,
+              accentColor: this.settings.accentColor, dark: this.dark() })
             Column({ space: 6 }) {
               Text(this.account.status === 'signedIn' ? (this.account.displayName || '已登录账号') :
                 (this.account.status === 'guest' ? '登录汽水账号' : '账号状态待确认'))
@@ -846,18 +849,18 @@ export struct Home {
           Divider().color(this.line())
           Text('强调色').fontSize(16).fontColor(this.foreground()).width('100%')
           Row() {
-            ForEach(['#0A59F7', '#087F8C', '#7954CB', '#C34069', '#A65C14', '#417541'], (color: string) => {
+            ForEach(['#FF2442', '#0A59F7', '#087F8C', '#7954CB', '#A65C14', '#417541'], (color: string) => {
               Button({ type: ButtonType.Circle }) {
                 if (this.settings.accentColor.toUpperCase() === color.toUpperCase()) {
                   SymbolGlyph($r('sys.symbol.checkmark')).fontSize(18).fontColor([this.accentInk()])
                 }
-              }.width(40).height(40).backgroundColor(color).accessibilityText(color === '#0A59F7' ? '鸿蒙蓝' : `强调色 ${color}`)
+              }.width(40).height(40).backgroundColor(color).accessibilityText(color === '#FF2442' ? '汽水 Logo 红' : (color === '#0A59F7' ? '鸿蒙蓝' : `强调色 ${color}`))
                 .onClick(() => this.applyColor(color))
               if (color !== '#417541') { Blank() }
             })
           }.width('100%')
           Row({ space: 10 }) {
-            TextInput({ text: this.colorInput, placeholder: '#0A59F7' }).layoutWeight(1).height(44)
+            TextInput({ text: this.colorInput, placeholder: '#FF2442' }).layoutWeight(1).height(44)
               .fontColor(this.foreground()).backgroundColor(this.pageBackground()).maxLength(7)
               .onChange((value: string) => { this.colorInput = value; })
             Button('应用').height(44).backgroundColor(this.settings.accentColor).fontColor(this.accentInk())
@@ -902,7 +905,7 @@ export struct Home {
         this.ServiceRow('意见反馈', '告诉我们你的想法', 'https://qishuibizhi.com/feedback')
         Text('本地收藏与外观设置保存在本机。账号、原图权限及云端数据由汽水网站提供。')
           .fontSize(12).fontColor(this.secondary()).lineHeight(20).width('100%').padding({ top: 16, bottom: 12 })
-        Text('汽水壁纸 · 2.2.4').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
+        Text('汽水壁纸 · 2.2.5').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
       }.padding({ left: 20, right: 20, bottom: this.scrollBottomInset() }).width('100%')
     }.scrollBar(BarState.Off).width('100%').height('100%')
   }
@@ -945,6 +948,18 @@ export struct Home {
           Text(this.originalItemId === this.selected.id && this.originalStatus.length > 0 ? this.originalStatus :
             '收藏保存在本机；下载后可在“下载”中离线查看或导出。')
             .fontSize(11).fontColor(this.secondary()).lineHeight(18).width('100%')
+        }
+        if (!this.originalBusy && this.originalItemId === this.selected.id) {
+          if (this.originalSavedPath.length > 0) {
+            Button('高清预览原图').width('100%').height(40).fontSize(13)
+              .fontColor(this.settings.accentColor).backgroundColor(this.pageBackground())
+              .onClick(() => this.previewOriginal())
+          }
+          if (this.originalNeedsAction) {
+            Button('打开官网处理').width('100%').height(40).fontSize(13)
+              .fontColor(this.settings.accentColor).backgroundColor(this.pageBackground())
+              .onClick(() => this.openOriginalHelp())
+          }
         }
       }.padding(18).backgroundColor(this.surface()).borderRadius(26).width('100%')
         .margin({ bottom: 12 })
@@ -997,9 +1012,7 @@ export struct Home {
         onClose: () => this.closePortal(),
         onDownloaded: () => {
           this.reloadDownloads();
-          if (this.originalStatus === '正在通过官网下载…') {
-            this.originalStatus = '网站下载已完成，可在“下载”中查看或导出';
-          }
+          if (this.originalBusy) { this.originalStatus = '文件已保存，正在更新下载列表…'; }
         },
         onAccountChanged: (profile: AccountProfile) => this.receiveAccount(profile),
         onPageLoaded: () => this.onServiceLoaded(),
@@ -1016,15 +1029,10 @@ export struct Home {
         .visibility(this.portalOpen ? Visibility.Hidden : Visibility.Visible)
       if (this.detailOpen && !this.portalOpen) { this.DetailPage() }
       if (this.filePreview.length > 0 && !this.portalOpen) {
-        Column({ space: 12 }) {
-          Row() {
-            this.IconButton(() => $r('sys.symbol.arrow_left'), '关闭预览', () => { this.filePreview = ''; })
-            Text('已下载的壁纸').fontSize(18).fontColor(this.foreground()).margin({ left: 12 })
-          }.width('100%').padding(12)
-          Image(`file://${this.filePreview}`).objectFit(ImageFit.Contain).width('100%').layoutWeight(1)
-        }.width('100%').height('100%')
-          .padding({ top: this.safeTop, bottom: this.safeBottom, left: this.safeLeft, right: this.safeRight })
-          .backgroundColor(this.pageBackground())
+        HdImagePreview({ path: this.filePreview, name: this.filePreviewName, fileSize: this.filePreviewSize,
+          dark: this.dark(), accentColor: this.settings.accentColor,
+          safeTop: this.safeTop, safeBottom: this.safeBottom, onClose: () => { this.filePreview = ''; } })
+          .padding({ left: this.safeLeft, right: this.safeRight })
       }
     }.width('100%').height('100%').backgroundColor(this.pageBackground())
       .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT],

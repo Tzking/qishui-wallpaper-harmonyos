@@ -8,6 +8,11 @@ export class DownloadRecord {
   modified: number = 0;
 }
 
+export class DownloadDeleteResult {
+  deleted: string[] = [];
+  failed: string[] = [];
+}
+
 export class DownloadStore {
   static directory(context: common.UIAbilityContext): string {
     const directory = `${context.filesDir}/wallpapers`;
@@ -71,6 +76,51 @@ export class DownloadStore {
       }
     });
     return records.sort((left: DownloadRecord, right: DownloadRecord) => right.modified - left.modified);
+  }
+
+  // Only exact, listed direct children are eligible. Never normalize caller paths:
+  // aliases such as ../, duplicate separators and URI encodings must be rejected.
+  private static directName(directory: string, path: string): string {
+    const prefix = `${directory}/`;
+    if (!path.startsWith(prefix)) { return ''; }
+    const name = path.slice(prefix.length);
+    if (!name || name === '.' || name === '..' || /[\\/\\\\\x00-\x1f\x7f]/.test(name) ||
+      name.toLowerCase().endsWith('.part') || name.toLowerCase().endsWith('.crdownload')) { return ''; }
+    return name;
+  }
+
+  static async deleteRecords(context: common.UIAbilityContext, records: DownloadRecord[],
+    onProgress: (completed: number, total: number) => void = () => {}): Promise<DownloadDeleteResult> {
+    const result = new DownloadDeleteResult();
+    const directory = `${context.filesDir}/wallpapers`;
+    const seen: string[] = [];
+    const targets = records.filter((record: DownloadRecord) => {
+      if (seen.includes(record.path)) { return false; }
+      seen.push(record.path);
+      return true;
+    });
+    for (let index = 0; index < targets.length; index++) {
+      const record = targets[index];
+      try {
+        const name = DownloadStore.directName(directory, record.path);
+        if (!name) { throw new Error('不允许删除下载目录外的文件或临时文件'); }
+        // lstat (API 9+) inspects the link itself rather than following it.
+        // Check both trusted parent levels again for each deletion, fail closed.
+        const rootStat = fs.lstatSync(context.filesDir);
+        const directoryStat = fs.lstatSync(directory);
+        if (rootStat.isSymbolicLink() || !rootStat.isDirectory() ||
+          directoryStat.isSymbolicLink() || !directoryStat.isDirectory() ||
+          !fs.listFileSync(directory).includes(name)) { throw new Error('下载目录不可用'); }
+        const stat = fs.lstatSync(record.path);
+        if (stat.isSymbolicLink() || !stat.isFile()) { throw new Error('仅可删除普通下载文件'); }
+        await fs.unlink(`${directory}/${name}`);
+        result.deleted.push(record.path);
+      } catch (_) {
+        result.failed.push(record.path);
+      }
+      onProgress(index + 1, targets.length);
+    }
+    return result;
   }
 
   static async exportFile(context: common.UIAbilityContext, record: DownloadRecord): Promise<boolean> {

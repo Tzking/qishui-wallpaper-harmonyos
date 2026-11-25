@@ -12,7 +12,10 @@ export class Wallpaper {
 }
 
 export class AppSettings {
-  accentColor: string = '#0A59F7';
+  // Main red sampled from the official /logo.png (RGB 255, 36, 66).
+  accentColor: string = '#FF2442';
+  // A one-time migration distinguishes the old default from a later chosen blue.
+  defaultAccentVersion: number = 1;
   themeMode: string = 'system';
   gridColumns: number = 2;
   adaptiveGrid: boolean = true;

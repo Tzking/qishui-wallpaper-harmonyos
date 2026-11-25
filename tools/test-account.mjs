@@ -189,7 +189,7 @@ test('profile URL follows the actual visible user link and rejects nonofficial, 
   }
 });
 
-test('avatar is limited to official HTTPS without userinfo or non443 ports in both DOM and normalization', () => {
+test('avatar is limited to official or exact observed public image hosts without credentials', () => {
   for (const avatar of [`${origin}/avatar.png`, `${origin}:443/avatar.png`]) {
     assert.equal(SiteAccount.normalize(JSON.stringify({ ...signed, avatar })).avatar, avatar);
     assert.equal(execute({ accounts: [anchor({ name: '用户', image: avatar })] }).avatar,
@@ -228,6 +228,98 @@ test('normalize handles ArkWeb quoting, malformed and contradictory payloads con
     assert.deepEqual(plain(SiteAccount.normalize(raw)), plain(new AccountProfile()));
   }
   assert.equal(SiteAccount.normalize(JSON.stringify({ ...signed, avatar: 'javascript:alert(1)' })).avatar, '');
+});
+
+test('current account header preserves exact public CDN avatar URLs and never uses other images', () => {
+  for (const host of ['a-ho-img.dtstatic.com', 'hbimg.huabanimg.com']) {
+    const avatar = `https://${host}/uploads/avatar-user.jpg?x-image-process=image/resize,w_100`;
+    assert.equal(SiteAccount.normalize(JSON.stringify({ ...signed, avatar })).avatar, avatar);
+    assert.equal(execute({ mobileAccounts: [accountButton({ image: avatar })] }).avatar, avatar);
+    const node = anchor({ name: '当前账号', image: '/user-avatar-default.jpg' });
+    node.querySelector = selector => selector === 'img' ? { currentSrc: avatar, getAttribute: () => '/user-avatar-default.jpg' } : null;
+    assert.equal(execute({ accounts: [node] }).avatar, avatar, 'use displayed account img currentSrc');
+    for (const bad of [
+      `https://${host}.evil.example/a.jpg`, `https://evil.${host}/a.jpg`,
+      `https://user@${host}/a.jpg`, `https://user:pass@${host}/a.jpg`,
+      `https://${host}:8443/a.jpg`, `http://${host}/a.jpg`,
+      `https://${host}/a.jpg?token=secret`, `https://${host}/a.jpg?%74oken=secret`,
+      `https://${host}/a.jpg?%2574oken=secret`, `https://${host}/a.jpg?Signature=secret`,
+      `https://${host}/a.jpg?X-Amz-Credential=secret`, `https://${host}/a.jpg?sig=secret`,
+      `https://${host}/a.jpg#fragment`, `https://${host}/a.jpg?key=secret`
+    ]) {
+      assert.equal(SiteAccount.normalize(JSON.stringify({ ...signed, avatar: bad })).avatar, '', bad);
+      assert.equal(execute({ mobileAccounts: [accountButton({ image: bad })] }).avatar, '', bad);
+    }
+  }
+  assert.equal(execute().avatar, '', 'no header means no account avatar');
+});
+
+function avatarHarness() {
+  const avatar = readFileSync(new URL(`${root}components/AccountAvatar.ets`, import.meta.url), 'utf8');
+  const methods = avatar.slice(avatar.indexOf('  aboutToAppear()'), avatar.indexOf('  build()'));
+  const jobs = [];
+  class Ticket { cancelled = false; cancel() { this.cancelled = true; } }
+  const loader = { load(url, width, height, ticket) {
+    return new Promise((resolve, reject) => jobs.push({ url, width, height, ticket, resolve, reject }));
+  } };
+  const js = stripTypeScriptTypes(`class AvatarHarness { ${methods} }`, { mode: 'transform' });
+  const Avatar = new Function('PublicImageLoader', 'PublicImageTicket', 'SiteAccount', `${js}; return AvatarHarness`)(loader, Ticket, SiteAccount);
+  const h = new Avatar();
+  Object.assign(h, { url: 'https://a-ho-img.dtstatic.com/uploads/account.jpg', identity: 'user-A', generation: 0, alive: false });
+  return { h, jobs };
+}
+
+const tickAvatar = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+
+test('account avatar cancels requests and rejects late pixels after account identity changes', async () => {
+  const { h, jobs } = avatarHarness();
+  h.aboutToAppear();
+  assert.equal(jobs.length, 1);
+  assert.deepEqual([jobs[0].width, jobs[0].height], [156, 156]);
+  h.identity = 'user-B'; // Same URL still invalidates account A's outstanding request.
+  h.sourceChanged();
+  assert.equal(jobs[0].ticket.cancelled, true);
+  let oldReleased = 0;
+  const oldPixels = { release: async () => { oldReleased++; } };
+  jobs[0].resolve(oldPixels);
+  await tickAvatar();
+  assert.equal(oldReleased, 1);
+  assert.equal(h.pixels, undefined);
+  let currentReleased = 0;
+  const pixels = { release: async () => { currentReleased++; } };
+  jobs[1].resolve(pixels);
+  await tickAvatar();
+  assert.equal(h.pixels, pixels);
+  h.identity = '';
+  h.url = '';
+  h.sourceChanged();
+  assert.equal(h.pixels, undefined, 'sign out immediately clears the displayed avatar');
+  assert.equal(currentReleased, 1);
+  assert.equal(jobs.length, 2);
+});
+
+test('account avatar retains person fallback for invalid sources, failures and disappear', async () => {
+  const { h, jobs } = avatarHarness();
+  h.identity = '';
+  h.aboutToAppear();
+  assert.equal(jobs.length, 0);
+  h.identity = 'user-A';
+  h.url = 'https://evil.example/avatar.jpg';
+  h.sourceChanged();
+  assert.equal(jobs.length, 0);
+  h.url = 'https://hbimg.huabanimg.com/account.jpg';
+  h.sourceChanged();
+  jobs[0].reject(new Error('HTTP 403'));
+  await tickAvatar();
+  assert.equal(h.pixels, undefined);
+  h.sourceChanged();
+  h.aboutToDisappear();
+  assert.equal(jobs[1].ticket.cancelled, true);
+  let released = false;
+  jobs[1].resolve({ release: async () => { released = true; } });
+  await tickAvatar();
+  assert.equal(h.pixels, undefined);
+  assert.equal(released, true);
 });
 
 function harness(results) {

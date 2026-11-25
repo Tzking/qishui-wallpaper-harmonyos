@@ -17,7 +17,7 @@ export class NavigationLayout {
 export class NavigationShellOptions {
   index: number = 0;
   dark: boolean = false;
-  accentColor: string = '#0A59F7';
+  accentColor: string = '#FF2442';
   accentInk: string = '#FFFFFF';
   foreground: string = '#17212B';
   secondary: string = '#606B78';

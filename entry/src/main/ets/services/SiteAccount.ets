@@ -16,6 +16,19 @@ export class SiteAccount {
     return /^https:\/\/qishuibizhi\.com(?::443)?(?:[/?#][^\s\\]*|$)$/i.test(url);
   }
 
+  // Exact public image hosts already observed on this site, never a suffix match.
+  // Identity still comes exclusively from the current account's public header.
+  static isTrustedAvatarUrl(value: string): boolean {
+    if (value.length > 4096 || !/^https:\/\/(?:qishuibizhi\.com|a-ho-img\.dtstatic\.com|hbimg\.huabanimg\.com)(?::443)?\/[^\s\\#]*$/i.test(value)) {
+      return false;
+    }
+    try {
+      const decoded = decodeURIComponent(decodeURIComponent(value));
+      return !/[\u0000-\u0020\\]/.test(decoded) &&
+        !/(?:download|ticket|token|signature|credential|authorization|password|secret|x-amz-|x-oss-|[?&](?:auth|sign|sig|key|expires)=)/i.test(decoded);
+    } catch (_) { return false; }
+  }
+
   // Read only account identity exposed by the public responsive header.
   static buildAccountScript(): string {
     return `(() => {
@@ -51,6 +64,19 @@ export class SiteAccount {
           return link.origin === location.origin && !link.username && !link.password &&
             (!link.port || link.port === '443');
         };
+        const trustedAvatar = (href) => {
+          if (typeof href !== 'string' || href.length > 4096 || /[\\u0000-\\u0020\\\\#]/.test(href)) return '';
+          try {
+            const image = new URL(href, location.href);
+            if (image.protocol !== 'https:' || image.username || image.password ||
+              (image.port && image.port !== '443') ||
+              !['qishuibizhi.com', 'a-ho-img.dtstatic.com', 'hbimg.huabanimg.com'].includes(image.hostname)) return '';
+            const decoded = decodeURIComponent(decodeURIComponent(image.href));
+            if (/[\\u0000-\\u0020\\\\]/.test(decoded) ||
+              /(?:download|ticket|token|signature|credential|authorization|password|secret|x-amz-|x-oss-|[?&](?:auth|sign|sig|key|expires)=)/i.test(decoded)) return '';
+            return image.href;
+          } catch (_) { return ''; }
+        };
         const guests = Array.from(document.querySelectorAll('a.header-account.header-account-login'));
         const guest = guests.find(node => publicAccount(node) && node.textContent.trim() === '登录' &&
           trustedLink(node.getAttribute('href')) &&
@@ -84,8 +110,9 @@ export class SiteAccount {
           result.profileUrl = account ? new URL(account.getAttribute('href'), location.href).href : location.origin + '/';
           const image = identityNode.querySelector('img');
           if (image) {
-            const source = image.getAttribute('src');
-            if (source && trustedLink(source)) result.avatar = new URL(source, location.href).href;
+            // Prefer the image the browser actually displays, including CDN fallback.
+            const source = image.currentSrc || image.getAttribute('src');
+            result.avatar = trustedAvatar(source);
           }
         } else if (guest && !account && !mobileAccount) {
           result.status = 'guest';
@@ -115,7 +142,7 @@ export class SiteAccount {
         if (typeof snapshot.profileUrl === 'string' && SiteAccount.isTrustedUrl(snapshot.profileUrl)) {
           profile.profileUrl = snapshot.profileUrl;
         }
-        if (typeof snapshot.avatar === 'string' && SiteAccount.isTrustedUrl(snapshot.avatar)) {
+        if (typeof snapshot.avatar === 'string' && SiteAccount.isTrustedAvatarUrl(snapshot.avatar)) {
           profile.avatar = snapshot.avatar;
         }
       }

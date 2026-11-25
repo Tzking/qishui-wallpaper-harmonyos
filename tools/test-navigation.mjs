@@ -61,6 +61,10 @@ function createHome(wrapOptions = value => value) {
   return instance;
 }
 
+test('navigation defaults to the official Logo red before user settings arrive', () => {
+  assert.equal(new NavigationShellOptions().accentColor, '#FF2442');
+});
+
 test('both navigation bars rise 15vp and footers clear the bar with safeBottom counted once', () => {
   assert.equal(NavigationLayout.barHeight, 54);
   assert.equal(NavigationLayout.bottomGap, 35);

@@ -8,7 +8,7 @@ import { DownloadStore } from './DownloadStore';
 // Never derives a CDN original from a thumbnail or borrows browser credentials.
 export class OriginalFileDownload {
   private static readonly MAX_BYTES: number = 64 * 1024 * 1024;
-  private static readonly USER_AGENT: string = 'QishuiWallpaper/2.2.4 (HarmonyOS; original-download)';
+  private static readonly USER_AGENT: string = 'QishuiWallpaper/2.2.5 (HarmonyOS; original-download)';
   private static busy: boolean = false;
 
   private static validateUrl(value: string): string {

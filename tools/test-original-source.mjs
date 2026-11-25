@@ -302,7 +302,7 @@ function homeMethod(name){
  for(;depth&&end<homeSource.length;end++){if(homeSource[end]==='{')depth++;if(homeSource[end]==='}')depth--;}
  return homeSource.slice(match.index,end);
 }
-const homeJS=stripTypeScriptTypes(`class HomeHarness {${['favorite','toggleFavorite','rememberOriginal','closePortal','openOriginal'].map(homeMethod).join('\n')}}`,{mode:'transform'});
+const homeJS=stripTypeScriptTypes(`class HomeHarness {${['favorite','toggleFavorite','rememberOriginal','closePortal','openOriginal','openOriginalHelp','openPortal','previewDownload','previewOriginal'].map(homeMethod).join('\n')}}`,{mode:'transform'});
 function homeHarness(store, options={}){
  const timers=options.timers||{setTimeout:(fn,ms)=>ms===1000?-1:setTimeout(fn,ms),clearTimeout};
  const Home=new Function('PreferencesStore','SiteCatalog','OriginalFileDownload','setTimeout','clearTimeout',`${homeJS}; return HomeHarness;`)(store,SiteCatalog,options.downloader||{save:async()=>{}},timers.setTimeout,timers.clearTimeout);
@@ -320,41 +320,77 @@ test('closing portal waits for login synchronization before catalog navigation',
 });
 function originalHome(store,downloader){
  const home=homeHarness(store,{downloader});home.portalOpen=false;
- home.portalControl={currentUrl:()=> 'https://qishuibizhi.com/',navigate(){assert.fail('unexpected portal navigation');}};
- home.originalSource={resolve(){assert.fail('source lookup must be configured');},requestWebsiteDownload(){assert.fail('unexpected website download');},async restoreCatalog(_control,category){home.restoredCategory=category;}};
+ home.portalControl={downloadSnapshot:()=>({state:'idle',attempt:7,serial:3,received:0,total:0,percent:-1,failure:'',path:''}),currentUrl:()=> 'https://qishuibizhi.com/',navigate(){assert.fail('unexpected portal navigation');}};
+ home.originalSource={resolve(){assert.fail('source lookup must be configured');},requestWebsiteDownload(){assert.fail('unexpected website download');},waitDownload(){assert.fail('unexpected completion wait');},async restoreCatalog(_control,category){home.restoredCategory=category;}};
  home.reloadCount=0;home.reloadDownloads=()=>{home.reloadCount++;};return home;
 }
-test('Home ignores cached original and inspected preview, awaits official start without claiming completion or mutating favorites',async()=>{
+test('Home waits for correlated completion in background and never saves cached or inspected URLs directly',async()=>{
  for(const oldUrl of ['', 'https://cdn.example.test/stale.jpeg']){
-  let finishStart;let directSaves=0;const events=[];
-  const home=originalHome({saveFavorites:async()=>assert.fail('Original entry must not persist preview as original')},{save:async()=>{directSaves++;throw new Error('Direct HTTP must never be attempted');}});
+  let finishStart,finishDownload;let directSaves=0;const events=[];
+  const home=originalHome({saveFavorites:async()=>assert.fail('Must not persist preview')},{save:async()=>{directSaves++;throw Error('Forbidden HTTP');}});
   const selected={id:'favorite',title:'风景',thumbnail:thumb,url:'https://qishuibizhi.com/',originalUrl:oldUrl};
   home.selected=selected;const items=[selected],favorites=[{...selected}],results=[{...selected}];
   home.items=items;home.favorites=favorites;home.searchResults=results;
+  home.portalControl.downloadSnapshot=()=>({serial:events.includes('request')?4:3,attempt:events.includes('request')?8:7});
   home.originalSource.resolve=async(_control,item,progress)=>{assert.equal(item,selected);events.push('resolve');progress('定位');return {matched:true,url:fullUrl};};
   home.originalSource.requestWebsiteDownload=async(control,item)=>{
-   assert.equal(control,home.portalControl);assert.equal(item,selected);assert.equal(home.portalOpen,true);
-   assert.match(home.originalStatus,/等待官网准备/);events.push('request');return new Promise(resolve=>{finishStart=resolve;});
+   assert.equal(control,home.portalControl);assert.equal(item,selected);assert.equal(home.portalOpen,false);
+   assert.match(home.originalStatus,/准备下载/);events.push('request');return new Promise(resolve=>{finishStart=resolve;});
+  };
+  let cancelCheck;
+  home.originalSource.waitDownload=async(control,baselineSerial,cancel,onProgress,baselineAttempt)=>{
+   assert.equal(control,home.portalControl);assert.equal(baselineSerial,3);assert.equal(baselineAttempt,7);
+   assert.equal(cancel(),false);cancelCheck=cancel;events.push('wait');onProgress({percent:42});
+   assert.equal(home.originalStatus,'正在下载原图 42%');onProgress({percent:-1});assert.equal(home.originalStatus,'正在下载原图…');
+   return new Promise(resolve=>{finishDownload=resolve;});
   };
   const pending=home.openOriginal();await Promise.resolve();await Promise.resolve();
   assert.deepEqual(events,['resolve','request']);assert.equal(home.originalBusy,true);assert.equal(home.messages.length,0);assert.equal(home.reloadCount,0);
-  finishStart(true);await pending;
-  assert.equal(home.messages.at(-1),'已触发官网原图下载，请查看下载进度');assert.doesNotMatch(home.originalStatus,/已下载|完成/);
-  assert.equal(home.reloadCount,0,'onDownloaded owns download list refresh');assert.equal(home.portalOpen,true);assert.equal(home.originalBusy,false);
-  assert.equal(home.restoredCategory,undefined);assert.equal(home.items,items);assert.equal(home.favorites,favorites);assert.equal(home.searchResults,results);
+  finishStart(true);await Promise.resolve();await Promise.resolve();await Promise.resolve();
+  assert.deepEqual(events,['resolve','request','wait']);assert.equal(home.originalBusy,true);assert.equal(home.portalOpen,false);
+  assert.equal(home.messages.length,0);assert.equal(home.reloadCount,0);assert.equal(home.originalSavedPath,'');
+  home.alive=false;assert.equal(cancelCheck(),true);home.alive=true;
+  finishDownload({state:'completed',path:'/files/full.png'});await pending;
+  assert.equal(home.originalStatus,'原图已下载，可高清预览或在“下载”中管理');assert.equal(home.messages.at(-1),'原图已下载');
+  assert.equal(home.originalSavedPath,'/files/full.png');assert.equal(home.reloadCount,1);assert.equal(home.portalOpen,false);assert.equal(home.originalBusy,false);
+  assert.equal(home.originalNeedsAction,false);assert.equal(home.restoredCategory,'电脑壁纸');
+  assert.equal(home.items,items);assert.equal(home.favorites,favorites);assert.equal(home.searchResults,results);
   assert.equal(selected.originalUrl,oldUrl);assert.equal(favorites[0].originalUrl,oldUrl);assert.equal(directSaves,0);
  }
 });
-test('Home matched image without URL still requests website download and false keeps portal with manual website instructions',async()=>{
- for(const started of [false,true]){
-  const home=originalHome({saveFavorites:async()=>assert.fail('Must not remember a preview')},{save:async()=>assert.fail('No direct native HTTP save')});
-  home.selected={id:'matching',title:'风景',thumbnail:thumb,url:'https://qishuibizhi.com/'};let requested=0;
+test('Home matched without URL permits background request but failed start or completion keeps native UI and current document',async()=>{
+ for(const mode of ['not-started','new-attempt-failure','old-failure','failed-completion']){
+  const home=originalHome({saveFavorites:async()=>assert.fail('Must not remember preview')});
+  home.selected={id:'matching',title:'风景',thumbnail:thumb,url:'https://qishuibizhi.com/'};let requested=0,waited=0,snapshots=0;
+  home.portalControl.downloadSnapshot=()=>++snapshots===1?{serial:3,attempt:7}:{serial:3,attempt:mode==='new-attempt-failure'?8:7,failure:'设备存储失败'};
   home.originalSource.resolve=async()=>({matched:true,url:''});
-  home.originalSource.requestWebsiteDownload=async()=>{requested++;return started;};
-  await home.openOriginal();assert.equal(requested,1);assert.equal(home.portalOpen,true);assert.equal(home.originalBusy,false);assert.equal(home.reloadCount,0);
-  assert.equal(home.restoredCategory,undefined);assert.doesNotMatch(home.originalStatus,/已下载|完成/);
-  assert.equal(home.messages.at(-1),started?'已触发官网原图下载，请查看下载进度':'请查看官网提示，准备好后点击“下载图片”或“下载文件”');
+  home.originalSource.requestWebsiteDownload=async()=>{requested++;return mode==='failed-completion';};
+  home.originalSource.waitDownload=async()=>{waited++;return {state:'failed',failure:'下载连接中断'};};
+  await home.openOriginal();assert.equal(requested,1);assert.equal(waited,mode==='failed-completion'?1:0);
+  assert.equal(home.portalOpen,false);assert.equal(home.originalBusy,false);assert.equal(home.reloadCount,0);
+  assert.equal(home.originalNeedsAction,true);assert.equal(home.originalSavedPath,'');assert.equal(home.restoredCategory,undefined);
+  assert.doesNotMatch(home.originalStatus,/已下载|完成/);
+  assert.equal(home.messages.at(-1),mode==='failed-completion'?'下载连接中断':mode==='new-attempt-failure'?'设备存储失败':'未能开始下载，可能需要登录、验证或检查下载额度，请打开官网处理');
  }
+});
+test('Home waits for account and collection synchronization before resolving even with cached original',async()=>{
+ const sleeps=[];const home=homeHarness({}, {timers:{setTimeout(fn,ms){sleeps.push({fn,ms});return sleeps.length;},clearTimeout(){}}});
+ home.portalOpen=false;home.accountRefreshing=true;home.collecting=true;home.selected={id:'cached',originalUrl:fullUrl};let resolved=0;
+ home.originalSource={resolve:async()=>{resolved++;return {matched:false,url:''};}};
+ const pending=home.openOriginal();assert.equal(resolved,0);assert.equal(home.originalBusy,true);assert.equal(home.originalStatus,'正在等待账号同步…');
+ assert.equal(sleeps[0].ms,50);home.accountRefreshing=false;sleeps.shift().fn();await Promise.resolve();
+ assert.equal(resolved,0);home.collecting=false;sleeps.shift().fn();await pending;assert.equal(resolved,1);assert.equal(home.originalBusy,false);assert.equal(home.portalOpen,false);
+});
+test('Home opens website help only on explicit action and trusts only official current origin',()=>{
+ const home=originalHome({});const routes=[];home.originalBusy=true;home.openOriginalHelp();assert.equal(home.portalOpen,false);
+ home.originalBusy=false;home.openOriginalHelp();assert.equal(home.portalOpen,true);
+ home.portalOpen=false;home.portalControl.currentUrl=()=> 'https://qishuibizhi.com.attacker.test/path';home.portalControl.navigate=url=>routes.push(url);
+ home.portalUrl='https://qishuibizhi.com/';home.openOriginalHelp();assert.equal(home.portalOpen,true);assert.deepEqual(routes,['https://qishuibizhi.com/']);
+});
+test('Home previews completed local original with record name and size and handles removed file',()=>{
+ const home=originalHome({});home.originalSavedPath='/files/full.png';home.downloads=[{path:'/files/other.png',name:'other',size:1},{path:'/files/full.png',name:'高清原图.png',size:123456}];
+ home.previewOriginal();assert.equal(home.filePreview,'/files/full.png');assert.equal(home.filePreviewName,'高清原图.png');assert.equal(home.filePreviewSize,123456);
+ home.downloads=[];home.previewOriginal();assert.equal(home.messages.at(-1),'文件已被移除，请重新下载');
 });
 test('Home unmatched original leaves favorites intact, saves nothing and can retry',async()=>{
  const home=originalHome({saveFavorites:async()=>assert.fail('unmatched must not mutate persisted favorites')},{save:async()=>assert.fail('unmatched image must not be saved')});

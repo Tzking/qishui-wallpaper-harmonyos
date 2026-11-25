@@ -111,12 +111,50 @@ function injectText(mock, name, text) {
 
 test('empty storage and storage read errors return usable defaults', async () => {
   const f = fixture();
-  assert.equal((await f.PreferencesStore.loadSettings(f.context)).accentColor, '#0A59F7');
+  assert.equal((await f.PreferencesStore.loadSettings(f.context)).accentColor, '#FF2442');
   assert.deepEqual(plain(await f.PreferencesStore.loadSettings(f.context)), plain(new f.AppSettings()));
   assert.deepEqual(await f.PreferencesStore.loadFavorites(f.context), []);
   assert.deepEqual(await f.PreferencesStore.loadCachedWallpapers(f.context), []);
   f.mock.fail('open');
   assert.deepEqual(plain(await f.PreferencesStore.loadSettings(f.context)), plain(new f.AppSettings()));
+});
+
+test('old default blue migrates once to official logo red and preserves all other local settings', async () => {
+  const f = fixture();
+  const favorite = wallpaper(f.Wallpaper, 'accent-migration', '迁移不影响收藏');
+  await f.PreferencesStore.saveFavorites(f.context, [favorite]);
+  injectText(f.mock, 'qishui_v2_settings', JSON.stringify({
+    accentColor: '#0a59f7', themeMode: 'dark', gridColumns: 4, adaptiveGrid: false, compactMode: true
+  }));
+  const settings = await f.PreferencesStore.loadSettings(f.context);
+  assert.equal(settings.accentColor, '#FF2442');
+  assert.equal(settings.defaultAccentVersion, 1);
+  assert.deepEqual(plain(settings), { accentColor: '#FF2442', defaultAccentVersion: 1,
+    themeMode: 'dark', gridColumns: 4, adaptiveGrid: false, compactMode: true });
+  assert.deepEqual(plain(await f.restart().loadSettings(f.context)), plain(settings), 'load persists migration marker');
+  assert.deepEqual(plain(await f.PreferencesStore.loadFavorites(f.context)), plain([favorite]));
+  settings.accentColor = '#0A59F7'; // A deliberate later choice of blue is retained.
+  await f.PreferencesStore.saveSettings(f.context, settings);
+  assert.equal((await f.restart().loadSettings(f.context)).accentColor, '#0A59F7');
+});
+
+test('default accent migration preserves custom colors and valid settings even if marker write fails', async () => {
+  for (const color of ['#12aBcF', '#FF2442', '#2680eb']) {
+    const f = fixture();
+    injectText(f.mock, 'qishui_v2_settings', JSON.stringify({ accentColor: color, themeMode: 'light' }));
+    const settings = await f.PreferencesStore.loadSettings(f.context);
+    assert.equal(settings.accentColor, color);
+    assert.equal(settings.themeMode, 'light');
+    assert.equal((await f.restart().loadSettings(f.context)).accentColor, color);
+  }
+  const f = fixture();
+  injectText(f.mock, 'qishui_v2_settings', JSON.stringify({ accentColor: '#0A59F7', themeMode: 'dark', gridColumns: 3 }));
+  f.mock.fail('put');
+  const settings = await f.PreferencesStore.loadSettings(f.context);
+  assert.equal(settings.accentColor, '#FF2442');
+  assert.equal(settings.themeMode, 'dark');
+  assert.equal(settings.gridColumns, 3);
+  assert.equal((await f.restart().loadSettings(f.context)).accentColor, '#FF2442', 'a failed migration can retry');
 });
 
 test('legacy grid settings migrate to automatic and explicit manual mode survives restart', async () => {

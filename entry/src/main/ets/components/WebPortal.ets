@@ -4,7 +4,13 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { DownloadStore } from '../services/DownloadStore';
 import { SiteAccount } from '../services/SiteAccount';
 import { AccountProfile } from '../models/AccountProfile';
-import { OriginalBridge } from '../services/OriginalSource';
+import { OriginalBridge, OriginalDownloadSnapshot } from '../services/OriginalSource';
+
+class PortalDownload {
+  snapshot: OriginalDownloadSnapshot = new OriginalDownloadSnapshot();
+  temporaryPath: string = '';
+  renamedPath: string = '';
+}
 
 const HOME_URL: string = 'https://qishuibizhi.com/';
 
@@ -18,6 +24,7 @@ export class PortalControl implements OriginalBridge {
   openAccount: () => void = () => {};
   navigate: (url: string) => void = (url: string) => {};
   downloadSerial: () => number = () => 0;
+  downloadSnapshot: () => OriginalDownloadSnapshot = () => new OriginalDownloadSnapshot();
 
   back(): boolean {
     return this.onBack();
@@ -27,7 +34,7 @@ export class PortalControl implements OriginalBridge {
 @Component
 export struct WebPortal {
   @Prop @Watch('updateUrl') url: string = HOME_URL;
-  @Prop accentColor: string = '#0A59F7';
+  @Prop accentColor: string = '#FF2442';
   @Prop dark: boolean = false;
   @Prop @Watch('serviceVisibilityChanged') serviceVisible: boolean = false;
   private accountPollTimer: number = -1;
@@ -48,6 +55,9 @@ export struct WebPortal {
   private popupHandler?: ControllerHandler;
   private downloadDelegate: webview.WebDownloadDelegate = new webview.WebDownloadDelegate();
   private startedDownloadSerial: number = 0;
+  private downloadAttempt: number = 0;
+  private downloads: Map<string, PortalDownload> = new Map<string, PortalDownload>();
+  private latestDownload: OriginalDownloadSnapshot = new OriginalDownloadSnapshot();
   private controllerReady: boolean = false;
   private pendingNavigation: string = '';
   @State private popupOpen: boolean = false;
@@ -68,6 +78,7 @@ export struct WebPortal {
   aboutToAppear(): void {
     this.control.onBack = () => this.back();
     this.control.downloadSerial = () => this.startedDownloadSerial;
+    this.control.downloadSnapshot = () => this.copyDownload(this.latestDownload);
     this.control.dismiss = () => this.dismiss();
     this.control.refreshAccount = (reload?: boolean) => reload ? this.reloadAccount() : this.refreshAccount();
     this.control.openAccount = () => {
@@ -101,54 +112,137 @@ export struct WebPortal {
     };
     this.control.navigate = (url: string): void => { this.requestNavigation(url); };
     this.downloadDelegate.onBeforeDownload((item: webview.WebDownloadItem) => {
+      const download = new PortalDownload();
+      download.snapshot.attempt = ++this.downloadAttempt;
+      download.snapshot.serial = this.startedDownloadSerial;
+      this.latestDownload = download.snapshot;
       try {
-        item.start(`${DownloadStore.createPath(this.context(), item.getSuggestedFileName())}.part`);
-        this.startedDownloadSerial++;
+        this.downloads.set(item.getGuid(), download);
+        const destination = DownloadStore.createPath(this.context(), item.getSuggestedFileName());
+        const separator = destination.lastIndexOf('/');
+        const finalPath = `${destination.slice(0, separator + 1)}${download.snapshot.attempt}${destination.slice(separator + 1)}`;
+        const temporaryPath = `${finalPath}.part`;
+        if (fs.accessSync(temporaryPath) || fs.accessSync(finalPath)) { throw new Error('Destination exists'); }
+        // Record ownership before start: a throwing start may still create this file.
+        download.temporaryPath = temporaryPath;
+        item.start(temporaryPath);
+        download.snapshot.serial = ++this.startedDownloadSerial;
+        download.snapshot.state = 'downloading';
         console.info('[QishuiDiag] download.delegate.started');
         this.downloadStatus = '正在下载壁纸…';
         this.toast('开始下载，完成后可在下载页查看');
       } catch (_) {
-        try {
-          item.cancel();
-        } catch (_) {}
-        this.downloadStatus = '下载未能开始，请重试';
-        this.toast(this.downloadStatus);
+        try { item.cancel(); } catch (_) {}
+        this.failDownload(download, '下载未能开始，请打开官网处理');
+        try { this.downloads.delete(item.getGuid()); } catch (_) {}
       }
     });
     this.downloadDelegate.onDownloadUpdated((item: webview.WebDownloadItem) => {
-      const total = item.getTotalBytes();
-      const percent = total > 0 ? Math.min(100, Math.floor(item.getReceivedBytes() * 100 / total)) : 0;
-      this.downloadStatus = total > 0 ? `正在下载 ${percent}%` : '正在下载壁纸…';
+      const download = this.downloads.get(item.getGuid());
+      if (!download || download.snapshot.state !== 'downloading') { return; }
+      this.updateDownloadBytes(download, item);
+      this.downloadStatus = download.snapshot.total > 0 ? `正在下载 ${download.snapshot.percent}%` : '正在下载壁纸…';
     });
     this.downloadDelegate.onDownloadFinish((item: webview.WebDownloadItem) => {
+      const download = this.downloads.get(item.getGuid());
+      if (!download || download.snapshot.state !== 'downloading') { return; }
       try {
         const temporaryPath = item.getFullPath();
-        if (!temporaryPath.startsWith(`${DownloadStore.directory(this.context())}/`) ||
-          !temporaryPath.endsWith('.part')) {
+        if (!download.temporaryPath || temporaryPath !== download.temporaryPath) {
           throw new Error('Unexpected download destination');
         }
-        fs.renameSync(temporaryPath, temporaryPath.slice(0, -5));
+        const stat = fs.lstatSync(temporaryPath);
+        const finalPath = temporaryPath.slice(0, -5);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || fs.accessSync(finalPath)) {
+          throw new Error('Invalid download file');
+        }
+        fs.renameSync(temporaryPath, finalPath);
+        // Ownership transfers only after a successful rename of our verified
+        // ordinary file into a destination confirmed absent above.
+        download.renamedPath = finalPath;
+        const completed = fs.lstatSync(finalPath);
+        if (!completed.isFile() || completed.isSymbolicLink() || completed.size !== stat.size) {
+          throw new Error('Download verification failed');
+        }
+        download.snapshot.received = completed.size;
+        download.snapshot.total = completed.size;
+        download.snapshot.percent = 100;
+        download.snapshot.path = finalPath;
+        download.snapshot.state = 'completed';
+        download.temporaryPath = '';
+        download.renamedPath = '';
       } catch (_) {
-        this.downloadStatus = '下载文件整理失败，请重新下载';
-        this.toast(this.downloadStatus);
+        this.failDownload(download, '下载文件整理失败，请打开官网处理');
+        this.downloads.delete(item.getGuid());
         return;
       }
+      this.downloads.delete(item.getGuid());
       this.downloadStatus = '下载完成，可在下载页导出到文件';
       this.toast('壁纸已下载');
       this.onDownloaded();
     });
     this.downloadDelegate.onDownloadFailed((item: webview.WebDownloadItem) => {
-      console.warn(`[QishuiDiag] download.delegate.failed code=${item.getLastErrorCode()}`);
-      this.downloadStatus = '下载失败，请在网站中重新下载';
-      this.toast(this.downloadStatus);
+      const download = this.downloads.get(item.getGuid());
+      if (!download || download.snapshot.state === 'completed') { return; }
+      console.warn('[QishuiDiag] download.delegate.failed');
+      this.failDownload(download, '下载失败，请打开官网处理');
+      this.downloads.delete(item.getGuid());
     });
     this.serviceVisibilityChanged();
+  }
+
+  private copyDownload(source: OriginalDownloadSnapshot): OriginalDownloadSnapshot {
+    const snapshot = new OriginalDownloadSnapshot();
+    snapshot.state = source.state;
+    snapshot.attempt = source.attempt;
+    snapshot.serial = source.serial;
+    snapshot.received = source.received;
+    snapshot.total = source.total;
+    snapshot.percent = source.percent;
+    snapshot.failure = source.failure;
+    snapshot.path = source.path;
+    return snapshot;
+  }
+
+  private updateDownloadBytes(download: PortalDownload, item: webview.WebDownloadItem): void {
+    try {
+      download.snapshot.received = Math.max(0, item.getReceivedBytes());
+      download.snapshot.total = Math.max(0, item.getTotalBytes());
+      download.snapshot.percent = download.snapshot.total > 0 ?
+        Math.min(99, Math.floor(download.snapshot.received * 100 / download.snapshot.total)) : 0;
+    } catch (_) {}
+  }
+
+  private failDownload(download: PortalDownload, message: string): void {
+    download.snapshot.state = 'failed';
+    download.snapshot.failure = message;
+    download.snapshot.path = '';
+    // Never trust the callback's destination for deletion; only our owned path.
+    const temporaryPath = download.temporaryPath;
+    if (temporaryPath && temporaryPath.endsWith('.part')) {
+      try {
+        const stat = fs.lstatSync(temporaryPath);
+        if (stat.isFile() && !stat.isSymbolicLink()) { fs.unlinkSync(temporaryPath); }
+      } catch (_) {}
+    }
+    // A post-rename stat may itself fail. The successful rename above already
+    // proves this exact path came from our checked ordinary .part file, so do
+    // not depend on another stat to remove an unverified final file.
+    if (temporaryPath.endsWith('.part') && download.renamedPath &&
+      download.renamedPath === temporaryPath.slice(0, -5)) {
+      try { fs.unlinkSync(download.renamedPath); } catch (_) {}
+    }
+    download.temporaryPath = '';
+    download.renamedPath = '';
+    this.downloadStatus = message;
+    this.toast(message);
   }
 
   aboutToDisappear(): void {
     this.stopAccountObservation();
     this.control.onBack = () => false;
     this.control.downloadSerial = () => 0;
+    this.control.downloadSnapshot = () => new OriginalDownloadSnapshot();
     this.control.dismiss = () => Promise.resolve();
     this.control.evaluate = (script: string): Promise<string> => Promise.resolve('');
     this.control.currentUrl = () => '';

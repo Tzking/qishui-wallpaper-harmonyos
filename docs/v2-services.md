@@ -1,6 +1,18 @@
-# 2.2.4 数据与服务设计
+# 2.2.5 数据与服务设计
 
-## 2.2.4 当前行为与证据边界
+## 2.2.5 当前设计与验收边界
+
+原图继续使用官网正常授权 Blob 链路，同一 ArkWeb 在原生页面后方完成定位、一次准备和下载，不以 preview 或旧 originalUrl 绕过授权。正常流程不展示 portal；无法准备、需登录/验证码、额度等异常返回原生提示与手动打开官网操作，不自动切页。只有真实 WebDownloadDelegate 成功且临时文件原子 rename 成功才发布完成状态；原图不重新编码。原生定位和页面恢复继续隔离过期任务。
+
+DownloadManager 提供编辑、长按多选、全选与确认删除，部分删除失败保留失败项选中。DownloadStore 的删除边界为应用 `wallpapers` 目录的直接普通已完成文件，通过 `lstat` 拒绝符号链接、目录、临时文件与路径逃逸；只删除用户确认选择的应用内下载文件，不影响已导出的副本、收藏记录或其他目录照片。HdImagePreview 独立读取本地原文件，提供加载、失败重试、尺寸、1–5 倍 pinch、双击 2 倍/复位及缩放后拖动，退出释放图片资源，不改写原文件。
+
+SiteAccount 从官网公开 header img 读取用户实际头像；头像来源采用可信 CDN 精确白名单，不能把任意子域后缀匹配视作可信。AccountAvatar 使用 PublicImageLoader 携带明确应用 UA 加载图片 bytes，避免系统 Image 直连默认 UA 被 CDN 拦截；身份、URL 与 generation 共同校验迟到结果，防止账号或图片切换后串号。无可信头像或加载失败时显示原生回退，不以移除头像代替实际头像显示。
+
+默认强调色为汽水红 **#FF2442**，依据官网 384 × 384 [logo](https://qishuibizhi.com/logo.png) 的 RGB(255, 36, 66)。迁移旧默认蓝，保留自定义色和蓝色选项；设置模型、导航与 WebPortal 初始值保持一致。PublicImageLoader 和 OriginalFileDownload 的真实应用 UA 同步 2.2.5；release 必须 `debug=false`。
+
+当前设备仍为 2.2.4，原生登录、重启保持、原图自动下载使列表 6→7 及本地预览已实机通过。这些是基础链路证据，不是 2.2.5 新交互验收。组件 SDK 编译兼容修复后，主 agent 统一执行的完整 13 文件回归已 **188/188 通过，0 失败、0 取消、0 跳过**；release 的 ArkTS、PackageHap 与 PackingCheck 均成功，最终产物已核查 `2.2.5 / 2002005 / debug=false`，结果记录于 [验证记录](VALIDATION.md)。2.2.5 尚未签装实机验收。以下保留历史设计，冲突时以本节为准。
+
+## 2.2.4 行为与证据边界（历史）
 
 SiteAccount 同时识别官网旧链接与当前账号按钮。真实认证设备 DOM 为 `header.header > div.header-inner > button.header-account.header-account-avatar[type=button]`，公开语义为 `aria-label="查看 用户名 的账号信息"` 和 `aria-haspopup="dialog"`；移动布局可隐藏该直系副本，但 header/menu-toggle 必须可见，仍拒绝隐藏祖先和矛盾标记。旧版只查 `a.header-account`，故官网登录后可持续 unknown。最新版生成脚本在同设备认证会话返回 `signedIn / public-header-user / hasName=true`，未读取凭据；当前按钮没有可据此臆造的个人主页 href，账号管理只跟随实际公开链接。
 
@@ -52,7 +64,7 @@ Home 原图准备与目录采集、账号手动刷新互斥，完成后恢复当
 
 共享 [Home](../entry/src/main/ets/components/Home.ets) 负责发现频道、WaterFlow 卡片、搜索、详情、本地收藏、下载和设置。普通 [Index](../entry/src/main/ets/pages/Index.ets) 与高版本 [ImmersiveIndex](../entry/src/main/ets/pages/ImmersiveIndex.ets) 为两个 Entry wrapper，以真实容器作为根并保留 `onBackPress` 代理。导航通过 `@BuilderParam navigationShell(context, content)` 注入；内容通过独立 `@BuilderParam` 传递，不在参数对象里把 `CustomBuilder` 当普通函数调用。
 
-一个 `WebPortal` 始终挂载在共享 Home：原生界面显示时，它在后方保持网站会话；用户进入账号、工具或授权原图流程时，显示同一会话。没有第二个隐藏登录会话，也没有把网页卡片截图当成原生界面。详情与预览仍由共享 Home 的覆盖层处理。
+一个 `WebPortal` 始终挂载在共享 Home：原生界面显示时，它在后方保持网站会话并处理正常授权原图流程；用户手动进入账号、工具或官网处理异常时，显示同一会话。没有第二个隐藏登录会话，也没有把网页卡片截图当成原生界面。详情由共享 Home 覆盖层处理，高清本地预览由独立 HdImagePreview 组件处理。
 
 `PortalControl` 提供 `evaluate`、`currentUrl`、`refresh`、`navigate` 和 `back`，统一操作主 Web 控制器。新窗口使用独立 ControllerHandler 绑定；主窗口和子窗口共用下载委托。原生页面显示期间才调度目录采集，用户操作网站服务时不抢切网站频道。
 
@@ -82,11 +94,11 @@ Home 保留唯一 `@State NavigationShellOptions`，模型使用 `@Observed`。�
 
 “我的”提供原生账号面板与登录、注册、重置密码、刷新状态入口。`PortalControl.openAccount()` 在现有主控制器打开官网 `/account/login?tab=1`，关闭旧子窗口；注册与重置密码进入官网真实路由。`refreshAccount(reload?: boolean): Promise<AccountProfile>` 与 `WebPortal.onAccountChanged(profile)` 桥接 `unknown/guest/signedIn`、昵称、头像和实际 `profileUrl`。管理账号跟随观察到的官网个人主页链接。
 
-[SiteAccount](../entry/src/main/ets/services/SiteAccount.ets) 只读公开 DOM。历史 [header bundle](https://qishuibizhi.com/_next/static/chunks/2smt-r6ln9c_4.js) 曾渲染个人主页链接；当前设备认证入口为本页开头记录的 `button.header-account.header-account-avatar`。检测兼容真实链接与按钮公开语义，访客需明确登录标记，缺失或矛盾证据保持未知；响应式隐藏副本仅适用严格 header/menu-toggle 例外。profileUrl 与原生头像仅接受官网 HTTPS、无 userinfo、默认/443 端口；没有实际主页链接时不猜测 URL，站外头像退回原生人像图标。
+[SiteAccount](../entry/src/main/ets/services/SiteAccount.ets) 只读公开 DOM。历史 [header bundle](https://qishuibizhi.com/_next/static/chunks/2smt-r6ln9c_4.js) 曾渲染个人主页链接；当前设备认证入口为本页开头记录的 `button.header-account.header-account-avatar`。检测兼容真实链接与按钮公开语义，访客需明确登录标记，缺失或矛盾证据保持未知；响应式隐藏副本仅适用严格 header/menu-toggle 例外。profileUrl 仅接受官网 HTTPS、无 userinfo、默认/443 端口；没有实际主页链接时不猜测 URL。2.2.5 原生头像另外接受公开 header img 中通过可信 CDN 精确白名单验证的 HTTPS 地址，并通过 PublicImageLoader 的明确应用 UA 加载 bytes；不可信或加载失败才退回原生人像图标。
 
 页面完成、活动子窗口、手动刷新、关闭前和应用返回前台更新状态。水合检测最多四轮，每轮 JavaScript 最多 500ms、轮间 250ms，代次使导航前的响应失效；关闭子窗口还校验控制器身份，防止异步等待期间关闭新弹窗。`WebCookieManager.saveCookieAsync()` 请求保存会话，关闭时该操作另限 500ms，不读取 Cookie 内容。登录凭据、验证码、错误反馈由官网表单处理；没有读取输入框、浏览器存储或私有页面状态，没有凭空构造退出接口。
 
-真实已登录设备已提供生成脚本 signedIn 证据，但 2.2.4 原生面板与状态返回仍需同签覆盖安装验收。注册、密码重置、登录子窗口、退出和跨重启会话需分别实际验证，不从已有会话推断通过，也不推断未观察到的会员信息、云端历史或自动同步效果。
+2.2.4 已实机通过原生登录与重启保持；2.2.5 实际头像及切换账号隔离仍待同签覆盖安装验收。注册、密码重置、登录子窗口和退出需分别实际验证，不从已有会话推断通过，也不推断未观察到的会员信息、云端历史或自动同步效果。
 
 ## 2.0.2 安全区与导航（历史）
 

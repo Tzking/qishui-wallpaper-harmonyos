@@ -22,7 +22,14 @@ export class PreferencesStore {
         return new AppSettings();
       }
       const parsed: AppSettings = JSON.parse(text) as AppSettings;
-      return PreferencesStore.normalizeSettings(parsed);
+      const settings = PreferencesStore.normalizeSettings(parsed);
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) &&
+        parsed.defaultAccentVersion !== 1) {
+        // Persist once; a subsequent explicit choice of the old blue must survive.
+        // A storage failure must not discard the user's other valid settings.
+        await PreferencesStore.queueSave(context, SETTINGS_STORE, JSON.stringify(settings)).catch(() => {});
+      }
+      return settings;
     } catch (_) {
       return new AppSettings();
     }
@@ -59,7 +66,8 @@ export class PreferencesStore {
       return settings;
     }
     if (typeof source.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(source.accentColor)) {
-      settings.accentColor = source.accentColor;
+      settings.accentColor = source.defaultAccentVersion !== 1 && source.accentColor.toUpperCase() === '#0A59F7' ?
+        settings.accentColor : source.accentColor;
     }
     if (source.themeMode === 'system' || source.themeMode === 'light' || source.themeMode === 'dark') {
       settings.themeMode = source.themeMode;

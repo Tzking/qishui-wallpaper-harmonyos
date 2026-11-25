@@ -30,7 +30,7 @@ class ImageJob {
 export class PublicImageLoader {
   // Identify the native app explicitly. Some public image CDNs reject NetworkKit's
   // libcurl-agent/1.0 default with HTTP 567 despite serving the same image anonymously.
-  private static readonly USER_AGENT: string = 'QishuiWallpaper/2.2.4 (HarmonyOS; public-thumbnail)';
+  private static readonly USER_AGENT: string = 'QishuiWallpaper/2.2.5 (HarmonyOS; public-thumbnail)';
   private static readonly MAX_BYTES: number = 5 * 1024 * 1024;
   private static readonly CACHE_BYTES: number = 8 * 1024 * 1024;
   private static cache: Map<string, ArrayBuffer> = new Map<string, ArrayBuffer>();
