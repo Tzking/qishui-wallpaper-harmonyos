@@ -18,8 +18,9 @@ function harness() {
     .replace('export struct NativeCategoryPage', 'class NativeCategoryPage') + '\n}';
   const code = plain(read('models/Wallpaper.ets')) + plain(read('models/SiteDiscoveryData.ets')) +
     plain(read('services/SiteCatalog.ets')) + plain(read('services/SiteDiscovery.ets')) + plain(prefix);
-  const Page = new Function('Scroller', 'Date', 'setInterval', 'clearInterval', `${code};return NativeCategoryPage;`)(
-    Scroller, { now: () => clock }, callback => { const id = ++nextInterval; intervals.set(id, callback); return id; }, id => intervals.delete(id));
+  const ScrollSource = { DRAG: 0, FLING: 1, OTHER_USER_INPUT: 3, SCROLLER: 6 };
+  const Page = new Function('Scroller', 'ScrollSource', 'Date', 'setInterval', 'clearInterval', `${code};return NativeCategoryPage;`)(
+    Scroller, ScrollSource, { now: () => clock }, callback => { const id = ++nextInterval; intervals.set(id, callback); return id; }, id => intervals.delete(id));
   const page = new Page(); const routes = []; const scripts = [];
   let snapshot = { ready: true, url: 'https://qishuibizhi.com/category?kind=image&channel=phone&sort=recommend', mode: 'results', signature: 'a', items: [], groups: [], channels: [], filters: [], batch: false, batchActions: [], hasMore: true, notice: '' };
   page.bridge = { currentUrl: () => snapshot.url, navigate: url => routes.push(url), evaluate: async script => { scripts.push(script); return JSON.stringify(snapshot); } };
@@ -66,6 +67,40 @@ test('active category capacity retains its first 2000 items and does not recycle
   h.setSnapshot({ ...h.snapshot(), signature: 'over-capacity', items: [item('new-last')] });
   await page.collect(); await page.collect();
   assert.equal(page.items.length, 2000); assert.equal(page.items[0].id, 'old-0'); assert.equal(page.items.at(-1).id, 'old-1999');
+});
+
+test('downward browsing collapses filters and manual expand survives inertia and upward scroll', () => {
+  const { page } = harness();
+  page.observeFilterScroll(500, 6); // Scroller API restoration
+  page.observeFilterScroll(20, 0); // drag
+  page.observeFilterScroll(-5, 0);
+  page.observeFilterScroll(20, 0);
+  assert.equal(page.filterExpanded, true);
+  page.observeFilterScroll(12, 0);
+  assert.equal(page.filterExpanded, false);
+  page.toggleFilters();
+  page.observeFilterScroll(200, 1); // inertial fling
+  page.observeFilterScroll(-200, 0);
+  assert.equal(page.filterExpanded, true);
+});
+
+test('return to top resets the active category scroller and its saved position', () => {
+  const { page, Page } = harness();
+  page.active = true;
+  page.snapshot.mode = 'results';
+  page.scroller.offset = 1800;
+  page.aboutToDisappear();
+  page.scrollTopChanged();
+  assert.equal(page.scroller.offset, 0);
+  const remounted = new Page();
+  remounted.scroller.offset = 1800;
+  remounted.restoreCategoryScroll();
+  assert.equal(remounted.scroller.offset, 0);
+  remounted.active = true;
+  remounted.snapshot.mode = 'overview';
+  remounted.overviewScroller.offset = 120;
+  remounted.scrollTopChanged();
+  assert.equal(remounted.overviewScroller.offset, 0);
 });
 
 test('batch observation reports a new start failure and keeps a fixed total deadline', () => {

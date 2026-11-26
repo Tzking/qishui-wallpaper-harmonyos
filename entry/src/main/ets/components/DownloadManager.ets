@@ -9,6 +9,7 @@ export struct DownloadManager {
   @Prop bottomInset: number = 0;
   @Prop originalBusy: boolean = false;
   @Prop originalStatus: string = '';
+  scroller: Scroller = new Scroller();
   onRefresh: () => void = () => {};
   onExport: (record: DownloadRecord) => void = () => {};
   onPreview: (record: DownloadRecord) => void = () => {};
@@ -162,7 +163,7 @@ export struct DownloadManager {
             .fontColor(this.accentColor).backgroundColor(this.accentWash()).onClick(() => this.onRefresh())
         }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding({ bottom: this.bottomInset })
       } else {
-        List({ space: 10 }) {
+        List({ space: 10, scroller: this.scroller }) {
           ForEach(this.records, (record: DownloadRecord) => {
             ListItem() { this.FileRow(record) }
           }, (record: DownloadRecord) => record.path)

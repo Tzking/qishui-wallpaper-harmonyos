@@ -95,6 +95,23 @@ function fixture() {
 const extract = f => JSON.parse(vm.runInNewContext(SiteCatalog.extractionScript('电脑壁纸'), f.context));
 const prepare = f => vm.runInNewContext(SiteCatalog.categoryScript('电脑壁纸'), f.context);
 
+test('homepage identity accepts public channel URLs and rejects other routes and origins', () => {
+  for (const href of [
+    'https://qishuibizhi.com/',
+    'https://qishuibizhi.com/?sort=recommend&channel=phone',
+    'https://qishuibizhi.com/?sort=recommend&kind=wide&channel=desktop',
+    'https://qishuibizhi.com/?sort=recommend&kind=avatar&channel=phone#top'
+  ]) assert.equal(SiteCatalog.isHomeUrl(href), true, href);
+  for (const href of [
+    'https://qishuibizhi.com/search?keyword=cat',
+    'https://qishuibizhi.com/category',
+    'https://qishuibizhi.com:8443/',
+    'https://visitor@qishuibizhi.com/',
+    'https://qishuibizhi.com.example/',
+    'http://qishuibizhi.com/'
+  ]) assert.equal(SiteCatalog.isHomeUrl(href), false, href);
+});
+
 test('category preparation rejects missing readiness, disabled controls and noncanonical origins', () => {
   for (const href of ['https://name@qishuibizhi.com/', 'https://qishuibizhi.com:8443/', 'https://qishuibizhi.com/search', 'http://qishuibizhi.com/']) {
     const f = fixture(); f.context.location = new URL(href);

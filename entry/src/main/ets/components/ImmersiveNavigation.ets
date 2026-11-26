@@ -74,6 +74,7 @@ struct ImmersiveNavigationView {
           materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
         }
       })
+      .onTabBarClick((index: number) => { this.options.onTabTap(index); })
       .onChange((index: number) => {
         this.options.onChange(index);
       })

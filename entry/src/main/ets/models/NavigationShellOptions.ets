@@ -25,6 +25,7 @@ export class NavigationShellOptions {
   width: number = 390;
   keyboardShown: boolean = false;
   onChange: (index: number) => void = () => {};
+  onTabTap: (index: number) => void = () => {};
 }
 
 // Exported @Builder arguments are unwrapped by ArkUI's compiler. Keep the

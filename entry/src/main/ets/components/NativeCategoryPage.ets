@@ -27,6 +27,7 @@ export struct NativeCategoryPage {
   @Prop @Watch('activationChanged') active: boolean = false;
   @Prop @Watch('resumeChanged') blocked: boolean = false;
   @Prop @Watch('resumeChanged') resumeKey: number = 0;
+  @Prop @Watch('scrollTopChanged') scrollTopKey: number = 0;
   @Prop accentColor: string = '#FF2442';
   @Prop dark: boolean = false;
   @Prop bottomInset: number = 0;
@@ -61,6 +62,38 @@ export struct NativeCategoryPage {
   private appliedSignature: string = '';
   private restoreScroll: boolean = true;
   private readonly scroller: Scroller = new Scroller();
+  private readonly overviewScroller: Scroller = new Scroller();
+  private downwardFilterScroll: number = 0;
+
+  private categoryScroller(): Scroller {
+    return this.snapshot.mode === 'overview' ? this.overviewScroller : this.scroller;
+  }
+
+  private scrollTopChanged(): void {
+    if (!this.active) { return; }
+    categorySessionOffset = 0;
+    this.downwardFilterScroll = 0;
+    this.categoryScroller().scrollTo({ xOffset: 0, yOffset: 0 });
+  }
+
+  private toggleFilters(): void {
+    this.downwardFilterScroll = 0;
+    this.filterExpanded = !this.filterExpanded;
+  }
+
+  private observeFilterScroll(offset: number, source: ScrollSource): void {
+    if (!this.filterExpanded || (source !== ScrollSource.DRAG && source !== ScrollSource.OTHER_USER_INPUT)) { return; }
+    this.downwardFilterScroll = offset > 0 ? this.downwardFilterScroll + offset : 0;
+    if (this.downwardFilterScroll >= 32) { this.toggleFilters(); }
+  }
+
+  private restoreCategoryScroll(): void {
+    if (!this.restoreScroll) { return; }
+    this.restoreScroll = false;
+    this.categoryScroller().scrollTo({ xOffset: 0, yOffset: categorySessionOffset });
+  }
+
+  private previewHeight(item: DiscoveryItem): number { return item.width > item.height ? 122 : 224; }
 
   aboutToAppear(): void { this.alive = true; this.activationChanged(); }
   aboutToDisappear(): void {
@@ -68,7 +101,7 @@ export struct NativeCategoryPage {
     categorySessionSnapshot = this.snapshot;
     categorySessionItems = this.items.slice(0, 2000);
     categorySessionResultUrl = this.resultUrl;
-    try { categorySessionOffset = this.scroller.currentOffset().yOffset; } catch (_) {}
+    try { categorySessionOffset = this.categoryScroller().currentOffset().yOffset; } catch (_) {}
     this.alive = false;
     this.stop();
   }
@@ -79,7 +112,7 @@ export struct NativeCategoryPage {
   }
 
   private resumeChanged(): void {
-    if (this.blocked) { try { categorySessionOffset = this.scroller.currentOffset().yOffset; } catch (_) {} }
+    if (this.blocked) { try { categorySessionOffset = this.categoryScroller().currentOffset().yOffset; } catch (_) {} }
     if (!this.alive || !this.active || this.blocked || this.batchDownloadPending) { return; }
     this.activationChanged();
   }
@@ -158,6 +191,8 @@ export struct NativeCategoryPage {
       if (this.sameSamples < 2) { return; }
       if (this.appliedSignature === next.signature) { return; }
       this.appliedSignature = next.signature;
+      const scrollerWasMounted = !this.loading && this.snapshot.mode === next.mode &&
+        (next.mode === 'overview' || this.items.length > 0);
       if (next.mode === 'results') {
         // A changed filter URL replaces results; pagination on the same URL appends
         // in visitor order and updates selection/favorite state on existing items.
@@ -178,10 +213,7 @@ export struct NativeCategoryPage {
       this.loading = false;
       this.error = '';
       if (next.notice) { this.notice = next.notice; }
-      if (this.restoreScroll) {
-        this.restoreScroll = false;
-        this.scroller.scrollTo({ xOffset: 0, yOffset: categorySessionOffset });
-      }
+      if (scrollerWasMounted) { this.restoreCategoryScroll(); }
     } catch (_) {
       if (epoch === this.epoch && this.loading && Date.now() > this.loadDeadline) { this.loading = false; this.error = '读取分类失败，请重试'; }
     } finally { this.collecting = false; }
@@ -205,7 +237,7 @@ export struct NativeCategoryPage {
     this.items = [];
     this.resultUrl = '';
     this.bridge.navigate(url);
-    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    this.categoryScroller().scrollTo({ xOffset: 0, yOffset: 0 });
   }
 
   private async choose(control: DiscoveryControl): Promise<void> {
@@ -240,7 +272,7 @@ export struct NativeCategoryPage {
         this.resultUrl = '';
         categorySessionOffset = 0;
         this.restoreScroll = false;
-        this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+        this.categoryScroller().scrollTo({ xOffset: 0, yOffset: 0 });
       }
       if (control.key.startsWith('batch:') && /下载/.test(control.label)) {
         this.notice = '已提交官网批量下载；请留意下载进度与官网授权提示';
@@ -359,7 +391,7 @@ export struct NativeCategoryPage {
             }
           }.padding({ left: 8, right: 8, top: 5, bottom: 5 }).margin(8).borderRadius(8).backgroundColor('#77000000')
             .onClick(() => this.openItem(item))
-        }.width('100%').height('100%')
+        }.width('100%').height(this.previewHeight(item))
         if (this.snapshot.batch) {
           Text(item.selected ? '✓' : '○').fontSize(24).fontColor('#FFFFFF').padding(8)
             .onClick(() => this.cardAction(item, 'select'))
@@ -368,8 +400,9 @@ export struct NativeCategoryPage {
             .fontColor(item.saved ? this.accentColor : '#FFFFFF').backgroundColor('#66000000')
             .margin(8).onClick(() => this.cardAction(item, 'save'))
         }
-      }.width('100%').height(item.width > item.height ? 122 : 224).borderRadius(14).clip(true)
+      }.width('100%').height(this.previewHeight(item)).borderRadius(14).clip(true)
       Text(item.title || (item.mediaKind === 'video' ? '视频壁纸' : '壁纸')).fontSize(12).fontColor(this.foreground()).maxLines(2)
+        .lineHeight(16).height(32).align(Alignment.TopStart)
         .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%').onClick(() => this.openItem(item))
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -415,7 +448,7 @@ export struct NativeCategoryPage {
           Button('清空筛选').fontSize(12).height(30).backgroundColor(Color.Transparent).fontColor(this.secondary())
             .enabled(!this.blocked && !this.working && !this.batchDownloadPending && !this.loading).onClick(() => this.clearFilters())
           Button(this.filterExpanded ? '收起筛选' : '展开筛选').fontSize(12).height(30).backgroundColor(Color.Transparent).fontColor(this.accentColor)
-            .onClick(() => { this.filterExpanded = !this.filterExpanded; })
+            .onClick(() => this.toggleFilters())
         }.width('100%')
         if (this.filterExpanded) {
           Column({ space: 3 }) {
@@ -436,15 +469,20 @@ export struct NativeCategoryPage {
           Text('正在加载分类…').fontSize(14).fontColor(this.secondary())
         }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)
       } else if (this.snapshot.mode === 'overview') {
-        Scroll() {
+        Scroll(this.overviewScroller) {
           Column() {
             ForEach(this.snapshot.groups, (group: DiscoveryGroup) => { this.Group(group) }, (group: DiscoveryGroup) => group.key)
           }.padding({ bottom: 20 + this.bottomInset })
-        }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
+        }.layoutWeight(1).width('100%').scrollBar(BarState.Off).onAppear(() => this.restoreCategoryScroll())
       } else if (this.items.length > 0) {
         WaterFlow({ scroller: this.scroller, footer: this.Footer }) {
-          ForEach(this.items, (item: DiscoveryItem) => { FlowItem() { this.Card(item) } }, (item: DiscoveryItem) => item.thumbnail)
+          ForEach(this.items, (item: DiscoveryItem) => {
+            FlowItem() { this.Card(item) }.height(this.previewHeight(item) + 38).clip(true)
+          }, (item: DiscoveryItem) => item.thumbnail)
         }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(14).cachedCount(2).width('100%').layoutWeight(1).scrollBar(BarState.Off)
+          .onAppear(() => this.restoreCategoryScroll())
+          .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => this.observeFilterScroll(offset, source))
+          .onScrollStop(() => { this.downwardFilterScroll = 0; })
       } else {
         Column({ space: 12 }) {
           Text(this.error ? '分类暂不可用' : '暂无相关内容').fontSize(16).fontColor(this.secondary())

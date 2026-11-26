@@ -73,6 +73,9 @@ export struct Home {
   @State @Watch('updateFavoritesData') private localFavoritesKeyword: string = '';
   @State @Watch('updateFavoritesData') private localFavoritesFilter: string = '全部';
   @State private categoryResumeKey: number = 0;
+  @State private categoryScrollTopKey: number = 0;
+  private lastNavTapIndex: number = -1;
+  private lastNavTapAt: number = 0;
   @State private categoryActive: boolean = true;
   @State private videoOpen: boolean = false;
   @State private selectedVideoSource: string = '';
@@ -104,6 +107,8 @@ export struct Home {
   private cardSource: WallpaperDataSource = new WallpaperDataSource();
   private favoritesSource: WallpaperDataSource = new WallpaperDataSource();
   private favoritesScroller: Scroller = new Scroller();
+  private settingsScroller: Scroller = new Scroller();
+  private downloadsScroller: Scroller = new Scroller();
   private catalogScrollers: Map<string, Scroller> = new Map<string, Scroller>();
   private catalogSession: CatalogSession = new CatalogSession();
   private timer: number = -1;
@@ -141,6 +146,7 @@ export struct Home {
     this.alive = true;
     this.navigationContext.options = this.navigationOptions;
     this.navigationOptions.onChange = (index: number) => this.selectTab(index);
+    this.navigationOptions.onTabTap = (index: number) => this.handleNavTap(index);
     this.syncNavigationOptions();
     this.restore();
     this.timer = setTimeout(() => { this.serviceAttached = true; this.collect(0); }, 2500);
@@ -439,15 +445,20 @@ export struct Home {
       ]);
     } finally { if (timer !== -1) { clearTimeout(timer); } }
   }
+  private isCatalogRoute(): boolean {
+    const current = this.portalControl.currentUrl();
+    return this.searchTerm ? current.split('#')[0] === this.catalogUrl() : SiteCatalog.isHomeUrl(current);
+  }
   private navigateCatalog(): void {
     const target = this.catalogUrl();
+    if (this.isCatalogRoute()) { return; }
     if (this.portalUrl !== target) { this.portalUrl = target; }
     else if (this.portalControl.currentUrl().split('#')[0] !== target) { this.portalControl.navigate(target); }
   }
   private onServiceLoaded(): void {
     this.serviceAttached = true;
     if (this.tab === 1 || this.portalOpen || this.originalBusy || this.accountRefreshing) { return; }
-    if (this.portalControl.currentUrl().split('#')[0] !== this.catalogUrl()) {
+    if (!this.isCatalogRoute()) {
       this.navigateCatalog();
       return;
     }
@@ -497,7 +508,7 @@ export struct Home {
     this.searchController.stopEditing();
     this.resetCatalog('');
     // A channel change on the existing homepage has no page-end event.
-    if (this.serviceAttached && this.portalControl.currentUrl().split('#')[0] === this.catalogUrl()) {
+    if (this.serviceAttached && this.isCatalogRoute()) {
       this.onServiceLoaded();
     }
   }
@@ -530,7 +541,7 @@ export struct Home {
         this.searchEmptySince = 0;
         throw new Error('网站搜索仍在载入');
       }
-      if (!query && this.portalControl.currentUrl().split('#')[0] !== 'https://qishuibizhi.com/') {
+      if (!query && !SiteCatalog.isHomeUrl(this.portalControl.currentUrl())) {
         throw new Error('Catalog route changed');
       }
       const valid = payload.items.filter((item: Wallpaper) =>
@@ -584,7 +595,7 @@ export struct Home {
     this.searchEmptySince = 0;
     clearTimeout(this.timer);
     try {
-      if (this.portalControl.currentUrl().split('#')[0] !== this.catalogUrl()) { this.navigateCatalog(); }
+      if (!this.isCatalogRoute()) { this.navigateCatalog(); }
       else { this.portalControl.refresh(); }
       this.queueCollect(0, 1800);
     } catch (_) { this.catalogLoading = false; this.catalogError = true; }
@@ -661,10 +672,26 @@ export struct Home {
   private scrollBottomInset(): number {
     return this.keyboardShown ? 12 : NavigationLayout.scrollInset(this.safeBottom);
   }
+  private handleNavTap(index: number): void {
+    const now = Date.now();
+    const elapsed = now - this.lastNavTapAt;
+    if (index === this.tab && index === this.lastNavTapIndex && elapsed >= 0 && elapsed <= 350) {
+      this.lastNavTapIndex = -1;
+      if (index === 1) { this.categoryScrollTopKey++; return; }
+      const scroller = index === 0 ? this.catalogScroller() : index === 2 ? this.downloadsScroller :
+        (this.favoritesOpen ? this.favoritesScroller : this.settingsScroller);
+      scroller.scrollEdge(Edge.Top);
+      return;
+    }
+    this.lastNavTapIndex = index;
+    this.lastNavTapAt = now;
+  }
+
   private selectTab(index: number): void {
     if (index === this.tab) { return; }
     this.catalogGeneration++;
     clearTimeout(this.timer);
+    this.favoritesOpen = false;
     this.tab = index;
     this.categoryActive = index === 1;
     if (!this.originalBusy && !this.portalOpen) { this.resumeDataset(); }
@@ -845,7 +872,7 @@ export struct Home {
   }
   @Builder
   private DownloadPage() {
-    DownloadManager({ records: this.downloads, accentColor: this.settings.accentColor, dark: this.dark(),
+    DownloadManager({ scroller: this.downloadsScroller, records: this.downloads, accentColor: this.settings.accentColor, dark: this.dark(),
       bottomInset: this.scrollBottomInset(), originalBusy: this.originalBusy, originalStatus: this.originalStatus,
       onRefresh: () => this.reloadDownloads(), onExport: (record: DownloadRecord) => this.exportFile(record),
       onPreview: (record: DownloadRecord) => this.previewDownload(record), onDeleted: () => {
@@ -873,7 +900,7 @@ export struct Home {
   }
   @Builder
   private SettingsPage() {
-    Scroll() {
+    Scroll(this.settingsScroller) {
       Column({ space: 10 }) {
         Row() { this.SectionTitle({ title: '我的空间', subtitle: '把汽水，调成你喜欢的样子' }) }.padding({ top: 18, bottom: 16 })
         Column({ space: 14 }) {
@@ -992,7 +1019,7 @@ export struct Home {
         this.ServiceRow('意见反馈', '告诉我们你的想法', 'https://qishuibizhi.com/feedback')
         Text('本地收藏与外观设置保存在本机。账号、原图权限及云端数据由汽水网站提供。')
           .fontSize(12).fontColor(this.secondary()).lineHeight(20).width('100%').padding({ top: 16, bottom: 12 })
-        Text('汽水壁纸 · 2.3.0').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
+        Text('汽水壁纸 · 2.3.1').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
       }.padding({ left: 20, right: 20, bottom: this.scrollBottomInset() }).width('100%')
     }.scrollBar(BarState.Off).width('100%').height('100%')
   }
@@ -1062,14 +1089,14 @@ export struct Home {
         .fontColor(this.tab === index ? this.accentInk() : this.secondary())
     }.layoutWeight(1).height(44).justifyContent(FlexAlign.Center).borderRadius(22)
       .backgroundColor(this.tab === index ? this.settings.accentColor : Color.Transparent).accessibilityText(label)
-      .onClick(() => this.selectTab(index))
+      .onClick(() => { this.handleNavTap(index); this.selectTab(index); })
   }
 
   @Builder
   private CurrentPage() {
     if (this.tab === 0) { this.CollectionPage() }
     else if (this.tab === 1) {
-      NativeCategoryPage({ bridge: this.portalControl, resumeKey: this.categoryResumeKey, active: this.categoryActive && !this.portalOpen, blocked: this.originalBusy || this.accountRefreshing || this.videoOpen || this.detailOpen,
+      NativeCategoryPage({ bridge: this.portalControl, scrollTopKey: this.categoryScrollTopKey, resumeKey: this.categoryResumeKey, active: this.categoryActive && !this.portalOpen, blocked: this.originalBusy || this.accountRefreshing || this.videoOpen || this.detailOpen,
         accentColor: this.settings.accentColor, dark: this.dark(), bottomInset: this.scrollBottomInset(),
         onSelectWallpaper: (item: Wallpaper) => { this.selected = item; this.detailOpen = true; },
         onSelectVideo: (item: DiscoveryItem) => {
@@ -1083,6 +1110,7 @@ export struct Home {
         onOpenOfficial: (url: string) => this.openPortal(url) })
     }
     else if (this.tab === 2) { this.DownloadPage() }
+    else if (this.favoritesOpen) { this.CollectionPage() }
     else { this.SettingsPage() }
   }
   @Builder
@@ -1128,10 +1156,6 @@ export struct Home {
         .backgroundColor(this.pageBackground())
         .linearGradient({ angle: 145, colors: [[this.accentWash(), 0], [this.pageBackground(), 0.38]] })
         .visibility(this.portalOpen ? Visibility.Hidden : Visibility.Visible)
-      if (this.favoritesOpen && !this.portalOpen) {
-        Column() { this.CollectionPage() }.padding({ top: this.safeTop, left: this.safeLeft, right: this.safeRight, bottom: this.safeBottom })
-          .width('100%').height('100%').backgroundColor(this.pageBackground())
-      }
       if (this.detailOpen && !this.portalOpen) { this.DetailPage() }
       if (this.videoOpen && !this.portalOpen) {
         NativeVideoPreview({ source: this.selectedVideoSource, title: this.selectedVideoTitle, poster: this.selectedVideoPoster,

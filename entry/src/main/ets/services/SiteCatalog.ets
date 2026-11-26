@@ -3,6 +3,10 @@
 // Cards without a public detail URL retain their actual source page. The native UI
 // opens the matching card in the same live Web session instead of inventing routes.
 export class SiteCatalog {
+  static isHomeUrl(url: string): boolean {
+    return /^https:\/\/qishuibizhi\.com\/(?:[?#].*)?$/.test(url);
+  }
+
   static extractionScript(expectedCategory?: string): string {
     return `(() => {
       const expected = ${JSON.stringify(expectedCategory || '')};

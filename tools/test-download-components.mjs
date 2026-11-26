@@ -43,6 +43,7 @@ function managerHarness(deleteRecords) {
   let dialog;
   const Manager = component('DownloadManager', '  @Builder', {
     AlertDialog: { show: options => { dialog = options; } },
+    Scroller: class {},
     DownloadStore: { deleteRecords }
   });
   const manager = new Manager();

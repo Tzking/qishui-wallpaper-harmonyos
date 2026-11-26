@@ -17,7 +17,7 @@ function method(name) {
   assert.equal(depth, 0);
   return source.slice(match.index, end);
 }
-const methods = ['catalogUrl', 'queueCollect', 'evaluateCatalog', 'navigateCatalog', 'onServiceLoaded',
+const methods = ['catalogUrl', 'isCatalogRoute', 'handleNavTap', 'queueCollect', 'evaluateCatalog', 'navigateCatalog', 'onServiceLoaded',
   'resetCatalog', 'submitSearch', 'clearSearch', 'chooseCategory', 'collect', 'refreshCatalog',
   'loadMore', 'isFavorites', 'catalogKey', 'discoveryItems', 'favoriteItems', 'resumeDataset', 'visibleItems', 'selectTab', 'onBackPress', 'closePortal', 'openOriginal', 'rememberOriginal', 'favorite', 'updateVisibleData', 'updateFavoritesData', 'refreshAccount', 'receiveAccount', 'onForegroundChanged', 'previewDownload'];
 const sessionSource = readFileSync(new URL('../entry/src/main/ets/models/CatalogSession.ets', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replace(/export class/g, 'class');
@@ -31,6 +31,7 @@ const SiteSearch = {
   extractionScript: value => `search:extract:${value}`
 };
 const SiteCatalog = {
+  isHomeUrl: value => /^https:\/\/qishuibizhi\.com\/(?:[?#].*)?$/.test(value),
   categoryScript: value => `catalog:category:${value}`,
   extractionScript: () => 'catalog:extract',
   loadMoreScript: () => 'catalog:more',
@@ -50,8 +51,8 @@ function harness(options = {}) {
   const clearTimer = id => { cleared.push(id); timers.delete(id); };
   const store = { saveCachedWallpapers: async (_context, items) => { cached.push(items.map(item => ({ ...item }))); },
     saveFavorites: async () => {} };
-  const Home = new Function('SiteSearch', 'SiteCatalog', 'PreferencesStore', 'OriginalFileDownload', 'setTimeout', 'clearTimeout', 'Date', `${js}; return HomeHarness;`)(
-    SiteSearch, SiteCatalog, store, options.downloader || { save: async () => {} }, setTimer, clearTimer, { now: () => now });
+  const Home = new Function('SiteSearch', 'SiteCatalog', 'PreferencesStore', 'OriginalFileDownload', 'setTimeout', 'clearTimeout', 'Date', 'Edge', `${js}; return HomeHarness;`)(
+    SiteSearch, SiteCatalog, store, options.downloader || { save: async () => {} }, setTimer, clearTimer, { now: () => now }, { Top: 'top' });
   const home = new Home();
   Object.assign(home, {
     alive: true, serviceAttached: true, portalOpen: false, originalBusy: false, portalClosing: false,
@@ -569,4 +570,32 @@ test('both navigation implementations expose 分类 while 我的 owns the counte
   for(const text of [source,immersive])assert.match(text,/NavigationItem\(1, '分类', \$r\('sys.symbol.square_grid_2x2'\)\)/);
   assert.match(source,/Text\('本地收藏'\)[\s\S]*?favorites\.length[\s\S]*?favoritesOpen = true/);
   assert.match(source,/WaterFlow\(\{ scroller: this\.isFavorites\(\) \? this\.favoritesScroller : this\.catalogScroller\(\)/);
+});
+
+test('homepage channel query stays on the live SPA route and accepts matching results', async () => {
+  const desktop = wallpaper('desktop', { category: '电脑壁纸' });
+  const h = harness({ evaluate: () => Promise.resolve(payload([desktop])) });
+  h.home.portalControl.currentUrl = () => 'https://qishuibizhi.com/?sort=recommend&kind=wide&channel=desktop';
+  h.home.chooseCategory('电脑壁纸');
+  await h.home.collect();
+  assert.deepEqual(h.routes, []);
+  assert.equal(h.home.items[0].id, desktop.id);
+  assert.equal(h.home.catalogError, false);
+});
+
+test('double tapping the active tab scrolls only the active list', () => {
+  const h = harness(); const { home } = h;
+  const events = [];
+  home.categoryScrollTopKey = 0;
+  home.catalogScroller = () => ({ scrollEdge: edge => events.push(['catalog', edge]) });
+  home.downloadsScroller = { scrollEdge: edge => events.push(['downloads', edge]) };
+  home.favoritesScroller = { scrollEdge: edge => events.push(['favorites', edge]) };
+  home.handleNavTap(0); h.tick(400); home.handleNavTap(0);
+  assert.deepEqual(events, []);
+  h.tick(100); home.handleNavTap(0);
+  home.tab = 1; home.handleNavTap(1); h.tick(100); home.handleNavTap(1);
+  home.tab = 2; home.handleNavTap(2); h.tick(100); home.handleNavTap(2);
+  home.tab = 3; home.favoritesOpen = true; home.handleNavTap(3); h.tick(100); home.handleNavTap(3);
+  assert.equal(home.categoryScrollTopKey, 1);
+  assert.deepEqual(events, [['catalog', 'top'], ['downloads', 'top'], ['favorites', 'top']]);
 });
