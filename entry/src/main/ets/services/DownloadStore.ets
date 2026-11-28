@@ -64,16 +64,18 @@ export class DownloadStore {
     const directory = DownloadStore.directory(context);
     const records: DownloadRecord[] = [];
     fs.listFileSync(directory).forEach((name: string) => {
+      if (!DownloadStore.directName(directory, `${directory}/${name}`)) { return; }
       const path = `${directory}/${name}`;
-      const stat = fs.statSync(path);
-      if (stat.isFile() && !name.endsWith('.crdownload') && !name.endsWith('.part')) {
+      try {
+        const stat = fs.lstatSync(path);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0) { return; }
         const record = new DownloadRecord();
         record.name = name.replace(/^\d+_/, '');
         record.path = path;
         record.size = stat.size;
         record.modified = stat.mtime;
         records.push(record);
-      }
+      } catch (_) {}
     });
     return records.sort((left: DownloadRecord, right: DownloadRecord) => right.modified - left.modified);
   }

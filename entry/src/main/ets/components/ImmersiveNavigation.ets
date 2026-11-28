@@ -1,5 +1,6 @@
 import { HdsTabs, hdsMaterial } from '@kit.UIDesignKit';
 import { NavigationLayout, NavigationShellOptions, NavigationShellContext } from '../models/NavigationShellOptions';
+import { solidAccent, solidAccentInk } from '../models/BrowseHeader';
 
 @Component
 struct ImmersiveNavigationView {
@@ -22,14 +23,20 @@ struct ImmersiveNavigationView {
   @Builder
   private NavigationItem(index: number, label: string, icon: Resource) {
     Column({ space: 2 }) {
-      SymbolGlyph(icon).fontSize(20)
-        .fontColor([this.options.index === index ? this.options.accentInk : this.options.secondary])
+      if (index < 2) {
+        Image(icon).width(20).height(20)
+          .fillColor(this.options.index === index ? solidAccentInk(this.options.accentColor) : this.options.secondary)
+          .accessibilityLevel('no')
+      } else {
+        SymbolGlyph(icon).fontSize(20)
+          .fontColor([this.options.index === index ? solidAccentInk(this.options.accentColor) : this.options.secondary])
+      }
       Text(label).fontSize(10)
         .fontWeight(this.options.index === index ? FontWeight.Bold : FontWeight.Normal)
-        .fontColor(this.options.index === index ? this.options.accentInk : this.options.secondary)
+        .fontColor(this.options.index === index ? solidAccentInk(this.options.accentColor) : this.options.secondary)
     }.width('100%').height(this.options.keyboardShown ? 0 : 44)
       .justifyContent(FlexAlign.Center).borderRadius(22)
-      .backgroundColor(this.options.index === index ? this.options.accentColor : Color.Transparent)
+      .backgroundColor(this.options.index === index ? solidAccent(this.options.accentColor) : Color.Transparent)
       .accessibilityText(label)
       .visibility(this.options.keyboardShown ? Visibility.Hidden : Visibility.Visible)
   }
@@ -38,10 +45,10 @@ struct ImmersiveNavigationView {
     HdsTabs({ index: this.options.index, barPosition: BarPosition.End }) {
       TabContent() {
         if (this.options.index === 0) { this.pageContent() }
-      }.tabBar(this.NavigationItem(0, '发现', $r('sys.symbol.square_grid_2x2')))
+      }.tabBar(this.NavigationItem(0, '发现', $r('app.media.nav_compass')))
       TabContent() {
         if (this.options.index === 1) { this.pageContent() }
-      }.tabBar(this.NavigationItem(1, '分类', $r('sys.symbol.square_grid_2x2')))
+      }.tabBar(this.NavigationItem(1, '分类', $r('app.media.nav_grid')))
       TabContent() {
         if (this.options.index === 2) { this.pageContent() }
       }.tabBar(this.NavigationItem(2, '下载', $r('sys.symbol.arrow_down_circle')))

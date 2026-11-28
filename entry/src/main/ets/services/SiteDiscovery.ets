@@ -30,7 +30,6 @@ export class SiteDiscovery {
       if(here.origin !== 'https://qishuibizhi.com' || here.username || here.password || !['/discover','/category'].includes(here.pathname)) return done();
       const visible = node => { if(!node || node.hidden || node.getAttribute('aria-hidden') === 'true') return false; const s=getComputedStyle(node);return s.display!=='none' && s.visibility!=='hidden' && node.getClientRects().length>0; };
       const clean = value => String(value || '').replace(/\\s+/g,' ').trim();
-      const safeImage = value => { if(!value) return ''; try { const u = new URL(value,location.href); return u.protocol === 'https:' && !u.username && !u.password && (!u.port || u.port === '443') && !u.hash && !/(?:token|ticket|signature|credential|authorization)/i.test(u.search) ? u.href : ''; } catch(_) {return '';} };
       const control = (node,key) => ({key,label:clean(node.textContent),selected:node.getAttribute('aria-selected') === 'true' || node.classList.contains('selected'),disabled:Boolean(node.disabled),thumbnail:''});
       out.url = location.href;
       if(location.pathname === '/discover') {
@@ -39,7 +38,7 @@ export class SiteDiscovery {
         out.groups = Array.from(document.querySelectorAll('section.discover-section')).map((section,i) => ({
           key:'group:'+i,label:clean(section.getAttribute('aria-label') || section.querySelector('h2,h3')?.textContent),
           all:section.querySelector('button.text-link') ? control(section.querySelector('button.text-link'),'all:'+i) : {key:'',label:'',selected:false,disabled:true,thumbnail:''},
-          cards:Array.from(section.querySelectorAll('button.discover-category-card')).map((node,j) => ({key:'category:'+i+':'+j,label:clean(node.querySelector('.discover-category-title')?.textContent || node.getAttribute('aria-label')),selected:false,disabled:Boolean(node.disabled),thumbnail:safeImage(node.querySelector('img')?.getAttribute('src'))}))
+           cards:Array.from(section.querySelectorAll('button.discover-category-card')).map((node,j) => ({key:'category:'+i+':'+j,label:clean(node.querySelector('.discover-category-title')?.textContent || node.getAttribute('aria-label')),selected:false,disabled:Boolean(node.disabled),thumbnail:''}))
         })).filter(group => group.label && group.cards.length);
         out.ready = out.groups.length > 0;
         out.signature = out.url + '|' + JSON.stringify(out.groups.map(g => [g.label,g.cards.map(c=>c.label)]));

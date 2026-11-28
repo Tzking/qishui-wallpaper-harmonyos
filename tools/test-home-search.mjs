@@ -17,12 +17,19 @@ function method(name) {
   assert.equal(depth, 0);
   return source.slice(match.index, end);
 }
-const methods = ['catalogUrl', 'isCatalogRoute', 'handleNavTap', 'queueCollect', 'evaluateCatalog', 'navigateCatalog', 'onServiceLoaded',
+const methods = ['catalogUrl', 'isCatalogRoute', 'handleNavTap', 'setDiscoveryExpanded', 'observeDiscoveryScroll', 'queueCollect', 'evaluateCatalog', 'navigateCatalog', 'onServiceLoaded',
   'resetCatalog', 'submitSearch', 'clearSearch', 'chooseCategory', 'collect', 'refreshCatalog',
-  'loadMore', 'isFavorites', 'catalogKey', 'discoveryItems', 'favoriteItems', 'resumeDataset', 'visibleItems', 'selectTab', 'onBackPress', 'closePortal', 'openOriginal', 'rememberOriginal', 'favorite', 'updateVisibleData', 'updateFavoritesData', 'refreshAccount', 'receiveAccount', 'onForegroundChanged', 'previewDownload'];
+  'loadMore', 'isFavorites', 'catalogKey', 'discoveryItems', 'favoriteItems', 'resumeDataset', 'visibleItems', 'selectTab', 'onBackPress', 'closePortal', 'openOriginal', 'openDetail', 'closeDetail', 'reusablePreparation', 'startDetailPreflight', 'rememberOriginal', 'favorite', 'updateVisibleData', 'updateFavoritesData', 'refreshAccount', 'receiveAccount', 'onForegroundChanged', 'previewDownload'];
 const sessionSource = readFileSync(new URL('../entry/src/main/ets/models/CatalogSession.ets', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replace(/export class/g, 'class');
 const CatalogSession = new Function(`${stripTypeScriptTypes(`class Wallpaper {} ${sessionSource}`, {mode:'transform'})}; return CatalogSession;`)();
-const js = stripTypeScriptTypes(`class HomeHarness { ${methods.map(method).join('\n')} }`, { mode: 'transform' });
+const browseSource = readFileSync(new URL('../entry/src/main/ets/models/BrowseHeader.ets', import.meta.url), 'utf8').replace(/export /g, '');
+const originalSource = stripTypeScriptTypes(readFileSync(new URL('../entry/src/main/ets/services/OriginalSource.ets', import.meta.url), 'utf8')
+  .replace(/^import .*;\r?\n/gm, '').replace(/export (class|interface)/g, '$1'), { mode: 'transform' });
+const originalTypes = new Function('SiteCatalog', 'SiteSearch', `${originalSource}; return {OriginalSource, OriginalTarget, OriginalTicket, OriginalPreparation, DownloadBinding, OriginalDownloadSnapshot};`)({}, {});
+const js = stripTypeScriptTypes(`${browseSource}\nclass HomeHarness {
+  discoveryScroll = new BrowseHeaderScroll(); discoveryExpanded = true;
+  getUIContext() { return { animateTo: (_options, update) => update() }; }
+  ${methods.map(method).join('\n')} }`, { mode: 'transform' });
 // Service scripts have their own DOM tests. Here a bridge labels script requests and supplies page responses.
 const SiteSearch = {
   normalize: value => value.trim(),
@@ -51,8 +58,9 @@ function harness(options = {}) {
   const clearTimer = id => { cleared.push(id); timers.delete(id); };
   const store = { saveCachedWallpapers: async (_context, items) => { cached.push(items.map(item => ({ ...item }))); },
     saveFavorites: async () => {} };
-  const Home = new Function('SiteSearch', 'SiteCatalog', 'PreferencesStore', 'OriginalFileDownload', 'setTimeout', 'clearTimeout', 'Date', 'Edge', `${js}; return HomeHarness;`)(
-    SiteSearch, SiteCatalog, store, options.downloader || { save: async () => {} }, setTimer, clearTimer, { now: () => now }, { Top: 'top' });
+const Home = new Function('SiteSearch', 'SiteCatalog', 'PreferencesStore', 'OriginalFileDownload', 'setTimeout', 'clearTimeout', 'Date', 'Edge', 'ScrollSource', 'Curve', 'OriginalSource', 'OriginalTarget', 'OriginalTicket', 'OriginalPreparation', 'DownloadBinding', `${js}; return HomeHarness;`)(
+    SiteSearch, SiteCatalog, store, options.downloader || { save: async () => {} }, setTimer, clearTimer, { now: () => now }, { Top: 'top' }, { DRAG: 0, FLING: 1, OTHER_USER_INPUT: 3 }, { EaseOut: 0 },
+    originalTypes.OriginalSource, originalTypes.OriginalTarget, originalTypes.OriginalTicket, originalTypes.OriginalPreparation, originalTypes.DownloadBinding);
   const home = new Home();
   Object.assign(home, {
     alive: true, serviceAttached: true, portalOpen: false, originalBusy: false, portalClosing: false,
@@ -60,6 +68,8 @@ function harness(options = {}) {
     catalogSession: new CatalogSession(), categoryResumeKey: 0, favoritesOpen: false, localFavoritesKeyword: '', localFavoritesFilter: '全部', tab: 0, category: '手机壁纸', filter: '全部', items: [], favorites: [],
     catalogLoading: true, catalogError: false, hasMore: true, timer: -1,
     portalUrl: 'https://qishuibizhi.com/', stopped: 0, messages: [],
+    detailTicket: new originalTypes.OriginalTicket(), detailTicketSeq: 0,
+    detailPreparation: new originalTypes.OriginalPreparation(), detailOpen: false,
     searchController: { stopEditing() { home.stopped++; } },
     syncNavigationOptions() {},
     toast(message) { this.messages.push(message); }, context() { return {}; }, reloadDownloads() {},
@@ -158,16 +168,34 @@ test('refresh immediately signals progress and retains the query while schedulin
 });
 
 test('search controls expose busy feedback, refresh progress, IME text and compact setting labels', () => {
-  const page = source.slice(source.indexOf('  private CollectionPage()'), source.indexOf('  private CollectionFooter()'));
-  assert.doesNotMatch(page, /\.enabled\(/, 'Search, clear, categories and return remain clickable for busy feedback');
+  const page = source.slice(source.indexOf('  private CollectionHeader()'), source.indexOf('  private CollectionFooter()'));
+  assert.deepEqual([...page.matchAll(/\.enabled\(([^)]*)\)/g)].map(match => match[1]),
+    ['this.discoveryExpanded', '!this.discoveryExpanded'],
+    'Only the inactive header layer is disabled, not individual actions for busy feedback');
   assert.match(page, /onSubmit\(\(_enterKey: EnterKeyType, event\?: SubmitEvent\) => this\.submitSearch\(event\?\.text\)\)/);
   assert.match(page, /this\.CatalogRefreshButton\(\)/);
-  const refresh = source.slice(source.indexOf('  private CatalogRefreshButton()'), source.indexOf('  private SectionTitle('));
+  const refresh = source.slice(source.indexOf('  private CatalogRefreshButton()'), source.indexOf('  private EmptyState('));
   assert.match(refresh, /if \(this\.catalogLoading\)[\s\S]*LoadingProgress\(\)/);
   assert.match(refresh, /hitTestBehavior\(HitTestMode\.None\)/);
   assert.match(refresh, /onClick\(\(\) => this\.refreshCatalog\(\)\)/);
   assert.match(source, /Button\(count === 0 \? '自适应'[\s\S]*?fontSize\(13\)\s*\.padding\(\{ left: 4, right: 4 \}\)/);
   assert.match(source, /Button\(mode === 'system' \? '跟随系统'[\s\S]*?fontSize\(13\)\.padding\(\{ left: 4, right: 4 \}\)/);
+});
+
+test('expanded discovery matches the v2.3.1 row geometry and keeps the reopen control in the collapsed layer', () => {
+  const header = method('CollectionHeader');
+  const page = method('CollectionPage');
+  assert.match(header, /Column\(\{ space: 10 \}\) \{\s*Row\(\{ space: 10 \}\) \{\s*Row\(\{ space: 4 \}\)/);
+  assert.match(header, /\.height\(46\)\.fontSize\(14\)/);
+  assert.match(header, /\.padding\(\{ left: 16, right: 4 \}\)\.backgroundColor\(this\.surface\(\)\)\.borderRadius\(23\)/);
+  assert.match(header, /Button\('搜索'\)\.height\(44\)\.fontSize\(14\)\.padding\(\{ left: 16, right: 16 \}\)[\s\S]*?this\.CatalogRefreshButton\(\)/);
+  assert.match(method('CatalogRefreshButton'), /\.width\(44\)\.height\(44\)/);
+  assert.match(header, /Row\(\{ space: 8 \}\) \{\s*ForEach\(!this\.isFavorites\(\) \? \['手机壁纸', '电脑壁纸', '头像'\][\s\S]*?Button\(label\)\.height\(40\)\.fontSize\(14\)\.layoutWeight\(1\)[\s\S]*?\n        \}\)\s*Text\(`\$\{this\.visibleItems\(\)\.length\} 张`\)\.fontSize\(12\)/);
+  assert.match(page, /Column\(\{ space: 10 \}\)/);
+  assert.match(page, /\.padding\(\{ top: 12, left: 16, right: 16 \}\)/);
+  assert.match(page, /Stack\(\{ alignContent: Alignment\.TopStart \}\) \{\s*Column\(\) \{\s*this\.CollectionHeader\(\)\s*\}\.width\('100%'\)\.opacity\(this\.discoveryExpanded \? 1 : 0\)/);
+  assert.doesNotMatch(page, /收起筛选/);
+  assert.match(page, /Button\('展开筛选'\)[\s\S]*?\.onClick\(\(\) => this\.setDiscoveryExpanded\(true\)\)[\s\S]*?\.opacity\(this\.discoveryExpanded \? 0 : 1\)\s*\.enabled\(!this\.discoveryExpanded\)[\s\S]*?\.height\(this\.discoveryExpanded \? 96 : 44\)\.clip\(true\)/);
 });
 
 test('clear returns to recommendations and selecting even the same category cancels global search', () => {
@@ -427,7 +455,8 @@ test('completed background download restores committed search without opening po
   const completion = deferred(); let reloads = 0;
   home.reloadDownloads = () => { reloads++; };
   home.originalSource = { resolve: async () => ({ matched: true, url: '' }),
-    requestWebsiteDownload: async () => true, waitDownload: () => completion.promise,
+    authorizeDownload: async () => ({ started: true, guid: 'guid-search', attempt: 8, serial: 4 }),
+    waitBoundDownload: () => completion.promise,
     restoreCatalog: async () => assert.fail('Search must retain its route') };
   const pending = home.openOriginal(); await flush();
   assert.equal(home.portalOpen, false); assert.equal(home.originalBusy, true);
@@ -448,6 +477,30 @@ test('a request becoming original-busy in flight cannot publish an extraction re
   h.home.searchTerm = 'pending'; const pending = h.home.collect(0); await flush();
   h.home.originalBusy = true; extraction.resolve(payload([wallpaper('too-late')])); await pending;
   assert.deepEqual(h.home.searchResults, []); assert.equal(h.home.collecting, false); assert.equal(h.timers.size, 0);
+});
+
+test('discover download uses a bounded start window while the category path keeps its wider window', async () => {
+  for (const tab of [0, 1]) {
+    const h = harness({ evaluate: async () => 'true' }); const { home } = h;
+    home.tab = tab; home.portalOpen = false;
+    home.portalControl.currentUrl = () => 'https://qishuibizhi.com/';
+    home.selected = wallpaper('start-window');
+    const windows = [];
+    home.originalSource = {
+      resolve: async () => ({ matched: true, url: '' }),
+      authorizeDownload: async (_control, _item, _ticket, windowMs) => {
+        windows.push(windowMs);
+        return { started: false, guid: '', attempt: 0, serial: 0 };
+      },
+      waitBoundDownload: async () => { throw new Error('bounded-wait-stub'); },
+      restoreCatalog: async () => {}
+    };
+    await home.openOriginal();
+    assert.equal(windows.length, 1);
+    assert.equal(windows[0], tab === 0 ? 20000 : 90000,
+      tab === 0 ? 'discover gives up waiting early' : 'category keeps the previously successful wait window');
+    assert.equal(home.originalBusy, false);
+  }
 });
 
 const dataSourceText = readFileSync(new URL('../entry/src/main/ets/models/WallpaperDataSource.ets', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replace(/export class/g, 'class');
@@ -539,8 +592,8 @@ test('category portal dismissal and completed original downloads request route r
   home.tab=1; home.portalOpen=true;home.portalControl.dismiss=async()=>{};
   await home.closePortal();assert.equal(home.categoryResumeKey,1);assert.equal(h.routes.length,0);
   home.selected=wallpaper('category-result');
-  home.originalSource={resolve:async()=>({matched:true}),requestWebsiteDownload:async()=>true,
-    waitDownload:async()=>({state:'completed',path:'/files/category.png'}),
+  home.originalSource={resolve:async()=>({matched:true}),authorizeDownload:async()=>({started:true,guid:'guid-category',attempt:1,serial:1}),
+    waitBoundDownload:async()=>({state:'completed',path:'/files/category.png'}),
     restoreCatalog:async()=>assert.fail('分类 owns its route')};
   await home.openOriginal();
   assert.equal(home.categoryResumeKey,2);assert.equal(h.routes.length,0);assert.equal(h.timers.size,0);
@@ -567,7 +620,10 @@ test('local MP4 download records open native video directly without HD image pre
 
 test('both navigation implementations expose 分类 while 我的 owns the counted local favorites entry', () => {
   const immersive=readFileSync(new URL('../entry/src/main/ets/components/ImmersiveNavigation.ets',import.meta.url),'utf8');
-  for(const text of [source,immersive])assert.match(text,/NavigationItem\(1, '分类', \$r\('sys.symbol.square_grid_2x2'\)\)/);
+  for (const text of [source, immersive]) {
+    assert.match(text, /NavigationItem\(0, '发现', \$r\('app\.media\.nav_compass'\)\)/);
+    assert.match(text, /NavigationItem\(1, '分类', \$r\('app\.media\.nav_grid'\)\)/);
+  }
   assert.match(source,/Text\('本地收藏'\)[\s\S]*?favorites\.length[\s\S]*?favoritesOpen = true/);
   assert.match(source,/WaterFlow\(\{ scroller: this\.isFavorites\(\) \? this\.favoritesScroller : this\.catalogScroller\(\)/);
 });
@@ -581,6 +637,30 @@ test('homepage channel query stays on the live SPA route and accepts matching re
   assert.deepEqual(h.routes, []);
   assert.equal(h.home.items[0].id, desktop.id);
   assert.equal(h.home.catalogError, false);
+});
+
+test('discovery header responds to directional thresholds without replacing or scrolling the dataset', () => {
+  const h = harness(); const { home } = h;
+  const items = [wallpaper('first'), wallpaper('later')]; home.items = items;
+  let offset = 0;
+  home.catalogScroller = () => ({ currentOffset: () => ({ yOffset: offset }), scrollEdge: () => { offset = 0; } });
+  home.observeDiscoveryScroll(40, 0);
+  assert.equal(home.discoveryExpanded, true, 'do not collapse while still at the top');
+  home.discoveryScroll.reset();
+  offset = 50;
+  home.observeDiscoveryScroll(20, 0);
+  home.observeDiscoveryScroll(100, 1);
+  assert.equal(home.discoveryExpanded, true);
+  home.observeDiscoveryScroll(20, 0);
+  assert.equal(home.discoveryExpanded, false);
+  home.observeDiscoveryScroll(-24, 0);
+  assert.equal(home.discoveryExpanded, true);
+  assert.equal(home.items, items);
+  assert.equal(offset, 50);
+  home.setDiscoveryExpanded(false);
+  home.handleNavTap(0); h.tick(100); home.handleNavTap(0);
+  assert.equal(home.discoveryExpanded, true);
+  assert.equal(offset, 0);
 });
 
 test('double tapping the active tab scrolls only the active list', () => {

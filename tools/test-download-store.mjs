@@ -93,6 +93,24 @@ test('path traversal, absolute paths, reserved characters and controls cannot es
   }
 });
 
+test('refresh lists the published nonempty image even when another entry disappears during the scan', () => {
+  const listed = ['vanished.jpg', '1795703333000_壁纸.jpg', '.web-1-1795703333000.part',
+    'partial.CRDOWNLOAD', 'empty.jpg', 'link.jpg', 'folder'];
+  const inspected = [];
+  const listingFs = { accessSync: () => true, listFileSync: () => listed, lstatSync: value => {
+    const name = path.basename(value);
+    inspected.push(name);
+    if (name === 'vanished.jpg') throw new Error('ENOENT');
+    return { isFile: () => name !== 'folder', isSymbolicLink: () => name === 'link.jpg',
+      size: name === 'empty.jpg' ? 0 : 100, mtime: 123 };
+  } };
+  const Store = new Function('fs', `${js}\nreturn DownloadStore;`)(listingFs);
+  const records = Store.list(context);
+  assert.deepEqual(records.map(({name, path, size}) => ({name, path, size})),
+    [{ name: '壁纸.jpg', path: `${directory}/${listed[1]}`, size: 100 }]);
+  assert.deepEqual(inspected, [listed[0], listed[1], ...listed.slice(4)]);
+});
+
 test('unpaired UTF16 surrogates are sanitized while valid emoji survive', () => {
   assert.equal(suggestedPart(create('a\ud800b\udc00😀.png')), 'a_b_😀.png');
   assertSafe(create('a\ud800b\udc00😀.png'));

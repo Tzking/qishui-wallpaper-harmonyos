@@ -1,4 +1,4 @@
-import { OriginalBridge, OriginalSource, OriginalDownloadSnapshot } from '../services/OriginalSource';
+import { OriginalBridge, OriginalSource, OriginalDownloadSnapshot, DownloadBinding, DownloadTaskRef } from '../services/OriginalSource';
 import { SiteVideo } from '../services/SiteVideo';
 
 class EmptyVideoBridge implements OriginalBridge {
@@ -118,12 +118,24 @@ export struct NativeVideoPreview {
       if (!active()) { return; }
       if (!submitted && !uncertain) { throw new Error('视频下载未开始，请打开官网查看'); }
       this.status = uncertain ? '官网响应较慢，正在确认下载状态…' : '正在等待官网视频下载…';
-      const result = await this.observer.waitDownload(this.bridge, baseline.serial, () => !active(),
+      // Bind the completion to the exact ArkWeb task this click registered. A
+      // concurrent or older task is never adopted, even with the same file name.
+      const binding = new DownloadBinding();
+      binding.started = submitted;
+      const bindUntil = Date.now() + 4000;
+      while (Date.now() < bindUntil && active()) {
+        const task: DownloadTaskRef | undefined = this.bridge.downloadTask ? this.bridge.downloadTask(baseline.attempt) : undefined;
+        if (task && task.attempt > baseline.attempt && task.guid.length > 0) { binding.guid = task.guid; break; }
+        await new Promise<void>((resolve) => { setTimeout(resolve, 200); });
+      }
+      if (!active()) { return; }
+      if (!binding.guid) { throw new Error('无法确认视频下载归属，请打开官网查看下载列表'); }
+      const result = await this.observer.waitBoundDownload(this.bridge, binding, () => !active(),
         (snapshot: OriginalDownloadSnapshot) => {
           if (!active()) { return; }
           this.status = snapshot.state === 'downloading' ?
             (snapshot.total > 0 ? `正在下载视频 ${snapshot.percent}%` : '正在下载视频…') : this.status;
-        }, baseline.attempt);
+        });
       if (!active()) { return; }
       if (result.state !== 'completed') { throw new Error(result.failure || '视频下载未完成，请打开官网查看'); }
       this.status = '视频已保存，可在下载页查看';

@@ -103,7 +103,7 @@ function results() {
   return Object.assign(environment(resultsUrl, document), { channels, rows, cards, entry, all, bar, more, loading, empty, notice });
 }
 
-test('overview reads four dynamic groups, every subclass index, missing thumbnails and all buttons', () => {
+test('overview reads four dynamic groups, omits remote covers and preserves every destination', () => {
   const f = overview(), snapshot = extract(f);
   assert.equal(snapshot.ready, true); assert.equal(snapshot.mode, 'overview'); assert.equal(snapshot.groups.length, 4);
   snapshot.groups.forEach((group, i) => {
@@ -111,6 +111,7 @@ test('overview reads four dynamic groups, every subclass index, missing thumbnai
     assert.equal(group.all.key, `all:${i}`); assert.equal(group.cards[0].thumbnail, '');
     for (const [j, control] of group.cards.entries()) {
       assert.equal(control.key, `category:${i}:${j}`); assert.equal(control.label, `动态子类 ${i}/${j}`);
+      assert.equal(control.thumbnail, '');
       const captured = action(f, control); assert.equal(captured.ok, true); assert.equal(new URL(captured.url).searchParams.get('tag'), control.label);
     }
     assert.equal(action(f, group.all).ok, true);

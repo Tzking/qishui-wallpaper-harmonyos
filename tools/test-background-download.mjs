@@ -16,7 +16,7 @@ const method = name => {
   const match = new RegExp('  (?:private )?'+name+'\\([^]*?\\n  \\}').exec(portal);
   assert.ok(match,name); return match[0];
 };
-function harness() {
+function harness(suggestedPath='/files/wallpapers/100_image.jpg') {
   const {OriginalDownloadSnapshot}=runtime();
   const methods=['aboutToAppear','copyDownload','updateDownloadBytes','failDownload'].map(method).join('\n');
   const downloadClass = /class PortalDownload \{[\s\S]*?\n\}/.exec(portal)[0];
@@ -27,7 +27,7 @@ function harness() {
     if(!files.has(p) || verificationFails&&renamed)throw Error('missing');
     return {isFile:()=>true,isSymbolicLink:()=>false,size:files.get(p)+(wrongFinalSize&&renamed?1:0)};
   },renameSync:(a,b)=>{if(renameFails)throw Error('rename');files.set(b,files.get(a));files.delete(a);renamed=true;},unlinkSync:p=>{deleted.push(p);files.delete(p);}};
-  const Store={createPath:()=>'/files/wallpapers/100_image.jpg'};
+  const Store={createPath:()=>suggestedPath};
   const Harness=new Function('OriginalDownloadSnapshot','DownloadStore','fs','SiteAccount',code+';return Harness;')(OriginalDownloadSnapshot,Store,fs,{});
   const h=new Harness(), callbacks={};
   Object.assign(h,{control:{},startedDownloadSerial:0,downloadAttempt:0,downloads:new Map(),latestDownload:new OriginalDownloadSnapshot(),context:()=>({}),toast:()=>{},back:()=>false,serviceVisibilityChanged:()=>{},onDownloaded:()=>h.completed++,completed:0});
@@ -44,9 +44,28 @@ test('delegate reports bytes and only verified rename completes with local path'
   c.onDownloadUpdated(i);assert.equal(h.control.downloadSnapshot().percent,25);
   assert.equal(h.control.downloadSnapshot().received,25);
   c.onDownloadFinish(i);snap=h.control.downloadSnapshot();
-  assert.equal(snap.state,'completed');assert.equal(snap.percent,100);assert.equal(snap.path,i.path.slice(0,-5));
+  assert.equal(snap.state,'completed');assert.equal(snap.percent,100);assert.equal(snap.path,'/files/wallpapers/1100_image.jpg');
   assert.ok(files.has(snap.path));assert.equal(h.completed,1);
   c.onDownloadFailed(i);assert.ok(files.has(snap.path));assert.equal(h.control.downloadSnapshot().state,'completed');
+});
+test('ArkWeb accepts the short full staging path while the final file retains its suggested name',()=>{
+  const directory='/data/storage/el2/base/haps/entry/files/wallpapers';
+  const name='壁'.repeat(65)+'.jpg';
+  const x=harness(`${directory}/1795703333000_${name}`),i=x.item();
+  const start=i.start;
+  i.start=function(p){
+    assert.ok(Buffer.byteLength(p,'utf8')<=255,'ArkWeb full destination limit');
+    start.call(this,p);
+  };
+  x.callbacks.onBeforeDownload(i);
+  assert.equal(x.h.control.downloadSnapshot().state,'downloading');
+  assert.match(i.path,/\.part$/);
+  x.callbacks.onDownloadFinish(i);
+  const saved=x.h.control.downloadSnapshot();
+  assert.equal(saved.state,'completed');
+  assert.equal(saved.path,`${directory}/11795703333000_${name}`);
+  assert.equal(x.files.get(saved.path),100);
+  assert.ok(!x.files.has(i.path));
 });
 test('start failure increments attempt but not serial and cleans its own part',()=>{
   const {h,callbacks:c,item,files,deleted}=harness();const i=item();
@@ -62,9 +81,10 @@ test('rename and post-rename stat or size failures clean only this attempt and n
     x.callbacks.onBeforeDownload(i);x[failure]();x.callbacks.onDownloadFinish(i);
     assert.equal(x.h.control.downloadSnapshot().state,'failed');assert.equal(x.h.control.downloadSnapshot().path,'');assert.equal(x.h.completed,0);
     assert.ok(!x.files.has(i.path),'owned part is absent');
-    assert.ok(!x.files.has(i.path.slice(0,-5)),'unverified owned final is absent even when post-rename stat throws');
+    const final='/files/wallpapers/1100_image.jpg';
+    assert.ok(!x.files.has(final),'unverified owned final is absent even when post-rename stat throws');
     assert.equal(x.files.get(existing),9,'existing completed file remains unchanged');
-    assert.deepEqual(x.deleted,[failure==='renameFailure'?i.path:i.path.slice(0,-5)]);
+    assert.deepEqual(x.deleted,[failure==='renameFailure'?i.path:final]);
     x.callbacks.onDownloadFailed({...i,path:existing});
     assert.equal(x.files.get(existing),9,'late callback cannot delete an existing completed file');
   }
@@ -76,8 +96,8 @@ test('failed and unrelated callback paths cannot delete an existing completed fi
   assert.ok(x.files.has(existing));assert.ok(x.deleted.every(p=>p!==existing));assert.equal(x.h.control.downloadSnapshot().state,'failed');
 });
 test('existing destination collision fails without deleting someone else’s part or final file',()=>{
-  for(const suffix of ['.part','']){
-    const x=harness(),i=x.item(),existing='/files/wallpapers/1100_image.jpg'+suffix;
+  for(const existing of ['/files/wallpapers/.web-1-100.part','/files/wallpapers/1100_image.jpg']){
+    const x=harness(),i=x.item();
     x.files.set(existing,9);x.callbacks.onBeforeDownload(i);
     assert.equal(x.h.control.downloadSnapshot().state,'failed');assert.ok(x.files.has(existing));assert.deepEqual(x.deleted,[]);assert.equal(x.h.control.downloadSerial(),0);
   }
@@ -94,7 +114,7 @@ test('wait observes real completion, failure, cancellation and bounded timeout w
   const failed=new r.OriginalDownloadSnapshot();Object.assign(failed,{attempt:2,state:'failed',failure:'下载失败'});
   assert.equal((await r.service.waitDownload({downloadSnapshot:()=>failed},1,()=>false,()=>{},1)).failure,'下载失败');
   assert.match((await r.service.waitDownload(control,1,()=>true)).failure,/取消/);
-  const idle=new r.OriginalDownloadSnapshot();assert.match((await r.service.waitDownload({downloadSnapshot:()=>idle},1)).failure,/超时/);assert.ok(r.now()>=180000&&r.now()<181000);
+  const idle=new r.OriginalDownloadSnapshot();const idleStart=r.now();assert.match((await r.service.waitDownload({downloadSnapshot:()=>idle},1)).failure,/超时/);assert.ok(r.now()-idleStart>=15000&&r.now()-idleStart<15500,'bounded start window exits the endless wait');
 });
 test('request observes start failure early without quota retries',async()=>{
   const r=runtime();let calls=0;const snapshot=new r.OriginalDownloadSnapshot();

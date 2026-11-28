@@ -15,3 +15,12 @@ oh_modules/
 /tools/research-v2/
 /screenshots/
 *.log
+/.shared/
+/.cache/
+*.apk
+*.hap
+*.hsp
+*.app
+.env
+.env.*
+!.env.example

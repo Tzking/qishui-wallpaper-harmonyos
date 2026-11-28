@@ -2,12 +2,16 @@ import { OriginalBridge } from '../services/OriginalSource';
 import { SiteDiscovery } from '../services/SiteDiscovery';
 import { SiteCatalog } from '../services/SiteCatalog';
 import { Wallpaper } from '../models/Wallpaper';
-import { DiscoveryControl, DiscoveryGroup, DiscoveryFilter, DiscoveryItem, DiscoverySnapshot } from '../models/SiteDiscoveryData';
+import { DiscoveryControl, DiscoveryGroup, DiscoveryItem, DiscoverySnapshot } from '../models/SiteDiscoveryData';
 import { PublicThumbnail } from './PublicThumbnail';
+import { solidAccent, solidAccentInk } from '../models/BrowseHeader';
+import { CategoryCatalog } from '../models/CategoryCatalog';
 
 // Retain the visitor's last category route when the navigation shell remounts pages.
 let categorySessionRoute: string = SiteDiscovery.OVERVIEW_URL;
-let categorySessionSnapshot: DiscoverySnapshot = new DiscoverySnapshot();
+// Seed from the packaged catalog so the entry renders its four groups before any
+// network response; a live snapshot (if reachable) replaces this in the background.
+let categorySessionSnapshot: DiscoverySnapshot = CategoryCatalog.overview();
 let categorySessionItems: DiscoveryItem[] = [];
 let categorySessionResultUrl: string = '';
 let categorySessionOffset: number = 0;
@@ -37,11 +41,10 @@ export struct NativeCategoryPage {
   onSearch: () => void = () => {};
   @State private snapshot: DiscoverySnapshot = categorySessionSnapshot;
   @State private items: DiscoveryItem[] = categorySessionItems;
-  @State private loading: boolean = true;
+  @State private loading: boolean = !categorySessionSnapshot.ready;
   @State private working: boolean = false;
   @State private error: string = '';
   @State private notice: string = '';
-  @State private filterExpanded: boolean = true;
   private timer: number = -1;
   private alive: boolean = false;
   private collecting: boolean = false;
@@ -63,7 +66,6 @@ export struct NativeCategoryPage {
   private restoreScroll: boolean = true;
   private readonly scroller: Scroller = new Scroller();
   private readonly overviewScroller: Scroller = new Scroller();
-  private downwardFilterScroll: number = 0;
 
   private categoryScroller(): Scroller {
     return this.snapshot.mode === 'overview' ? this.overviewScroller : this.scroller;
@@ -72,19 +74,7 @@ export struct NativeCategoryPage {
   private scrollTopChanged(): void {
     if (!this.active) { return; }
     categorySessionOffset = 0;
-    this.downwardFilterScroll = 0;
     this.categoryScroller().scrollTo({ xOffset: 0, yOffset: 0 });
-  }
-
-  private toggleFilters(): void {
-    this.downwardFilterScroll = 0;
-    this.filterExpanded = !this.filterExpanded;
-  }
-
-  private observeFilterScroll(offset: number, source: ScrollSource): void {
-    if (!this.filterExpanded || (source !== ScrollSource.DRAG && source !== ScrollSource.OTHER_USER_INPUT)) { return; }
-    this.downwardFilterScroll = offset > 0 ? this.downwardFilterScroll + offset : 0;
-    if (this.downwardFilterScroll >= 32) { this.toggleFilters(); }
   }
 
   private restoreCategoryScroll(): void {
@@ -93,7 +83,12 @@ export struct NativeCategoryPage {
     this.categoryScroller().scrollTo({ xOffset: 0, yOffset: categorySessionOffset });
   }
 
-  private previewHeight(item: DiscoveryItem): number { return item.width > item.height ? 122 : 224; }
+  // Previews keep the source image's aspect ratio (clamped) so both portrait and
+  // landscape cards render proportional; the card clips to its own image bounds.
+  private previewRatio(item: DiscoveryItem): number {
+    if (!(item.width > 0) || !(item.height > 0)) { return 0.8; }
+    return Math.max(0.5, Math.min(2.4, item.width / item.height));
+  }
 
   aboutToAppear(): void { this.alive = true; this.activationChanged(); }
   aboutToDisappear(): void {
@@ -135,16 +130,6 @@ export struct NativeCategoryPage {
   private foreground(): string { return this.dark ? '#F4F5F7' : '#18212D'; }
   private secondary(): string { return this.dark ? '#A9B2C0' : '#697585'; }
   private surface(): string { return this.dark ? '#242A35' : '#F0F2F5'; }
-  private accentInk(): string {
-    const color = /^#[0-9a-fA-F]{6}$/.test(this.accentColor) ? this.accentColor : '#FF2442';
-    const red = parseInt(color.slice(1, 3), 16) / 255;
-    const green = parseInt(color.slice(3, 5), 16) / 255;
-    const blue = parseInt(color.slice(5, 7), 16) / 255;
-    const luminance = 0.2126 * this.linearColor(red) + 0.7152 * this.linearColor(green) + 0.0722 * this.linearColor(blue);
-    return luminance > 0.179 ? '#11151C' : '#FFFFFF';
-  }
-
-  private linearColor(value: number): number { return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4); }
 
   private observeBatchDownload(): void {
     if (!this.batchDownloadPending) { return; }
@@ -194,8 +179,8 @@ export struct NativeCategoryPage {
       const scrollerWasMounted = !this.loading && this.snapshot.mode === next.mode &&
         (next.mode === 'overview' || this.items.length > 0);
       if (next.mode === 'results') {
-        // A changed filter URL replaces results; pagination on the same URL appends
-        // in visitor order and updates selection/favorite state on existing items.
+        // A changed channel/tag URL replaces results; pagination on the same URL
+        // appends in visitor order and updates selection/favorite state in place.
         if (this.resultUrl !== next.url) { this.items = []; this.resultUrl = next.url; }
         const merged: DiscoveryItem[] = [];
         for (const item of this.items) {
@@ -240,8 +225,22 @@ export struct NativeCategoryPage {
     this.categoryScroller().scrollTo({ xOffset: 0, yOffset: 0 });
   }
 
+  // Remote DOM snapshots omit `route` (JSON objects, not class instances), so
+  // only the bundled catalog supplies an immediate navigation target.
+  private bundledRoute(control: DiscoveryControl): string {
+    return typeof control.route === 'string' ? control.route : '';
+  }
+
   private async choose(control: DiscoveryControl): Promise<void> {
-    if (this.blocked || this.working || this.batchDownloadPending || control.disabled || this.loading) { return; }
+    if (this.blocked || this.working || this.batchDownloadPending) { return; }
+    // Bundled catalog cards and "查看全部" already carry their official route, so
+    // they open results immediately even before any live DOM is available.
+    const bundled = this.bundledRoute(control);
+    if (bundled.length > 0) {
+      this.navigate(bundled);
+      return;
+    }
+    if (control.disabled || this.loading) { return; }
     this.working = true;
     const download = control.key.startsWith('batch:') && /下载/.test(control.label);
     if (download) {
@@ -266,7 +265,7 @@ export struct NativeCategoryPage {
       this.sameSamples = 0;
       this.actionUntil = Date.now() + 900;
       this.loadDeadline = Date.now() + 30000;
-      if (control.key.startsWith('channel:') || control.key.startsWith('filter:')) {
+      if (control.key.startsWith('channel:')) {
         this.loading = true;
         this.items = [];
         this.resultUrl = '';
@@ -307,15 +306,6 @@ export struct NativeCategoryPage {
     else { this.onOpenOfficial(this.snapshot.url); }
   }
 
-  private async clearFilters(): Promise<void> {
-    if (this.blocked || this.working || this.batchDownloadPending || this.loading) { return; }
-    try {
-      let url: string = await this.bridge.evaluate(SiteDiscovery.clearScript(this.snapshot.url));
-      if (url.startsWith('"')) { url = JSON.parse(url) as string; }
-      if (url.startsWith('https://qishuibizhi.com/category?')) { this.navigate(url); }
-    } catch (_) { this.notice = '清空筛选失败，请重试'; }
-  }
-
   private async loadMore(): Promise<void> {
     if (!this.snapshot.hasMore || this.loading || this.working || this.blocked || this.batchDownloadPending || this.items.length >= 2000) { return; }
     this.working = true;
@@ -330,8 +320,8 @@ export struct NativeCategoryPage {
   @Builder
   private Chip(control: DiscoveryControl) {
     Button(control.label).fontSize(13).height(36).padding({ left: 14, right: 14 }).borderRadius(18)
-      .backgroundColor(control.selected ? this.accentColor : this.surface())
-      .fontColor(control.selected ? this.accentInk() : this.foreground())
+      .backgroundColor(control.selected ? solidAccent(this.accentColor) : this.surface())
+      .fontColor(control.selected ? solidAccentInk(this.accentColor) : this.foreground())
       .enabled(!control.disabled && !this.blocked && !this.working && !this.batchDownloadPending && !this.loading)
       .accessibilityText(control.selected ? `${control.label}，已选中` : control.label)
       .onClick(() => this.choose(control))
@@ -342,22 +332,23 @@ export struct NativeCategoryPage {
     Column({ space: 12 }) {
       Row() {
         Text(group.label).fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.foreground()).layoutWeight(1)
-        Button(group.all.label || '查看全部').fontSize(13).height(34).backgroundColor(Color.Transparent).fontColor(this.accentColor)
+        Button(group.all.label || '查看全部').fontSize(13).height(34).backgroundColor(this.surface()).fontColor(this.foreground())
           .enabled(!this.loading && !this.working && !this.blocked).onClick(() => this.choose(group.all))
       }.width('100%')
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
         ForEach(group.cards, (control: DiscoveryControl) => {
           Column({ space: 6 }) {
-            Stack({ alignContent: Alignment.BottomStart }) {
-              if (control.thumbnail) {
-                PublicThumbnail({ url: control.thumbnail, decodeWidth: 400, decodeHeight: 260, onOpen: () => this.choose(control) })
-              } else {
-                Text(control.label.slice(0, 1)).fontSize(30).fontWeight(FontWeight.Bold).fontColor(this.accentColor)
-              }
-              Text(control.label).fontSize(16).fontWeight(FontWeight.Medium).fontColor('#FFFFFF')
-                .padding(10).width('100%').backgroundColor('#66000000')
-            }.height(104).width('100%').backgroundColor(this.surface()).borderRadius(14).clip(true)
-              .onClick(() => this.choose(control))
+            Button({ type: ButtonType.Normal }) {
+              Stack({ alignContent: Alignment.BottomStart }) {
+                Image(CategoryCatalog.cover(group.key, control.key)).width('100%').height('100%').objectFit(ImageFit.Cover)
+                  .accessibilityLevel('no')
+                Text(control.label).fontSize(16).fontWeight(FontWeight.Medium).fontColor('#FFFFFF')
+                  .padding(10).width('100%').backgroundColor('#B3000000').maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }.width('100%').height('100%')
+            }.height(104).width('100%').padding(0).backgroundColor(this.surface()).borderRadius(14).clip(true)
+              .enabled(!control.disabled && !this.blocked && !this.working)
+              .accessibilityText(control.label).onClick(() => this.choose(control))
           }.width('48%').margin({ bottom: 12 })
         }, (control: DiscoveryControl) => control.key)
       }.width('100%')
@@ -365,55 +356,54 @@ export struct NativeCategoryPage {
   }
 
   @Builder
-  private Filter(filter: DiscoveryFilter) {
-    Row({ space: 8 }) {
-      Text(filter.label).width(32).fontSize(12).fontColor(this.secondary())
-      Scroll() {
-        Row({ space: 7 }) {
-          ForEach(filter.options, (control: DiscoveryControl) => { this.Chip(control) }, (control: DiscoveryControl) => control.key)
-        }
-      }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-    }.height(40).width('100%')
-  }
-
-  @Builder
   private Card(item: DiscoveryItem) {
-    Column({ space: 6 }) {
-      Stack({ alignContent: Alignment.TopEnd }) {
-        Stack({ alignContent: Alignment.BottomStart }) {
-          PublicThumbnail({ url: item.thumbnail, decodeWidth: 600, decodeHeight: 900, onOpen: () => this.openItem(item) })
-          Row({ space: 6 }) {
-            if (item.mediaKind === 'video') {
-              Text('▶ 视频').fontSize(11).fontColor('#FFFFFF')
-            }
-            if (item.width > 0 && item.height > 0) {
-              Text(`${item.width} × ${item.height}`).fontSize(11).fontColor('#FFFFFF')
-            }
-          }.padding({ left: 8, right: 8, top: 5, bottom: 5 }).margin(8).borderRadius(8).backgroundColor('#77000000')
-            .onClick(() => this.openItem(item))
-        }.width('100%').height(this.previewHeight(item))
-        if (this.snapshot.batch) {
-          Text(item.selected ? '✓' : '○').fontSize(24).fontColor('#FFFFFF').padding(8)
-            .onClick(() => this.cardAction(item, 'select'))
-        } else {
-          Button(item.saved ? '♥' : '♡').width(36).height(36).fontSize(22)
-            .fontColor(item.saved ? this.accentColor : '#FFFFFF').backgroundColor('#66000000')
-            .margin(8).onClick(() => this.cardAction(item, 'save'))
+    Stack({ alignContent: Alignment.BottomStart }) {
+      PublicThumbnail({ url: item.thumbnail, decodeWidth: 600, decodeHeight: 900, onOpen: () => this.openItem(item) })
+        .width('100%').height('100%')
+      Text(item.title || (item.mediaKind === 'video' ? '视频壁纸' : '壁纸'))
+        .fontSize(12).fontColor('#FFFFFF').maxLines(1).width('100%')
+        .padding({ left: 10, right: 10, top: 14, bottom: 40 })
+        .linearGradient({ angle: 180, colors: [['#00000000', 0.0], ['#99000000', 1.0]] })
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).onClick(() => this.openItem(item))
+      // Media kind and resolution are separate pills. Each pill sizes to its own
+      // intrinsic text width, so a long resolution never shrinks or ellipsizes and
+      // never needs a shared background that the video badge could crowd out.
+      Row({ space: 6 }) {
+        if (item.mediaKind === 'video') {
+          Text('▶ 视频').fontSize(10).fontColor('#FFFFFF').maxLines(1)
+            .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+            .borderRadius(7).backgroundColor('#77000000')
         }
-      }.width('100%').height(this.previewHeight(item)).borderRadius(14).clip(true)
-      Text(item.title || (item.mediaKind === 'video' ? '视频壁纸' : '壁纸')).fontSize(12).fontColor(this.foreground()).maxLines(2)
-        .lineHeight(16).height(32).align(Alignment.TopStart)
-        .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%').onClick(() => this.openItem(item))
-    }.width('100%').alignItems(HorizontalAlign.Start)
+        if (item.width > 0 && item.height > 0) {
+          Text(`${item.width} × ${item.height}`).fontSize(10).fontColor('#FFFFFF').maxLines(1)
+            .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+            .borderRadius(7).backgroundColor('#77000000')
+        }
+      }.margin(8).alignItems(VerticalAlign.Center).hitTestBehavior(HitTestMode.None)
+        .position({ left: 0, bottom: 0 })
+      if (this.snapshot.batch) {
+        Text(item.selected ? '✓' : '○').fontSize(24).fontColor('#FFFFFF').padding(8)
+          .position({ right: 0, top: 0 }).onClick(() => this.cardAction(item, 'select'))
+      } else {
+        Button({ type: ButtonType.Circle }) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph(item.saved ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
+              .fontSize(20).fontColor([item.saved ? this.accentColor : '#FFFFFF'])
+          }.width('100%').height('100%')
+        }.width(44).height(44).backgroundColor('#66000000')
+          .accessibilityText(item.saved ? '取消收藏' : '收藏壁纸')
+          .position({ right: 8, top: 8 }).onClick(() => this.cardAction(item, 'save'))
+      }
+    }.width('100%').height('100%').borderRadius(14).clip(true)
   }
 
   @Builder
   private Footer() {
     Column({ space: 10 }) {
       if (this.items.length >= 2000) {
-        Text('本次已载入 2000 项，请切换筛选继续浏览').fontSize(12).fontColor(this.secondary())
+        Text('本次已载入 2000 项，请切换分类继续浏览').fontSize(12).fontColor(this.secondary())
       } else if (this.snapshot.hasMore) {
-        Button(this.working ? '正在加载…' : '加载更多').height(40).fontSize(13).fontColor(this.accentColor).backgroundColor(this.surface())
+        Button(this.working ? '正在加载…' : '加载更多').height(40).fontSize(13).fontColor(this.foreground()).backgroundColor(this.surface())
           .enabled(!this.working && !this.blocked).onClick(() => this.loadMore())
       } else if (this.items.length > 0) {
         Text('已经浏览完当前结果').fontSize(12).fontColor(this.secondary())
@@ -423,43 +413,36 @@ export struct NativeCategoryPage {
 
   build() {
     Column({ space: 10 }) {
-      Row({ space: 8 }) {
-        if (this.snapshot.mode === 'results') {
-          Button('‹ 分类').fontSize(14).height(38).backgroundColor(this.surface()).fontColor(this.foreground())
-            .enabled(!this.blocked && !this.working).onClick(() => this.navigate(SiteDiscovery.OVERVIEW_URL))
-        } else {
-          Text('分类').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.foreground())
-        }
-        Blank()
-        Button('搜索').fontSize(13).height(36).backgroundColor(this.surface()).fontColor(this.foreground()).onClick(() => this.onSearch())
-        Button('刷新').fontSize(13).height(36).backgroundColor(this.surface()).fontColor(this.foreground())
-          .enabled(!this.blocked && !this.working).onClick(() => this.navigate(this.route))
-      }.width('100%')
       if (this.snapshot.mode === 'results') {
-        Scroll() {
-          Row({ space: 7 }) {
-            ForEach(this.snapshot.channels, (control: DiscoveryControl) => { this.Chip(control) }, (control: DiscoveryControl) => control.key)
-            Button(this.snapshot.batch ? '取消' : '批量下载').fontSize(13).height(36).fontColor(this.accentColor)
-              .backgroundColor(this.surface()).enabled(!this.blocked && !this.working && !this.batchDownloadPending && !this.loading).onClick(() => this.batchEntry())
-          }
-        }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-        Row() {
+        // Results keep a single toolbar row: back to the category entry, the item
+        // count, search and the batch-download toggle. Result filtering was removed
+        // entirely, so no filter rows, clear action or expand/collapse control remain.
+        Row({ space: 8 }) {
+          Button('‹ 分类').fontSize(14).height(38).backgroundColor(this.surface()).fontColor(this.foreground())
+            .accessibilityText('返回分类')
+            .enabled(!this.blocked && !this.working).onClick(() => this.navigate(SiteDiscovery.OVERVIEW_URL))
           Text(`${this.items.length} 项`).fontSize(12).fontColor(this.secondary()).layoutWeight(1)
-          Button('清空筛选').fontSize(12).height(30).backgroundColor(Color.Transparent).fontColor(this.secondary())
-            .enabled(!this.blocked && !this.working && !this.batchDownloadPending && !this.loading).onClick(() => this.clearFilters())
-          Button(this.filterExpanded ? '收起筛选' : '展开筛选').fontSize(12).height(30).backgroundColor(Color.Transparent).fontColor(this.accentColor)
-            .onClick(() => this.toggleFilters())
+          Button('搜索').fontSize(13).height(38).backgroundColor(this.surface()).fontColor(this.foreground())
+            .accessibilityText('搜索壁纸').onClick(() => this.onSearch())
+          Button(this.snapshot.batch ? '取消' : '批量下载').fontSize(13).height(38)
+            .backgroundColor(this.surface()).fontColor(this.foreground())
+            .accessibilityText(this.snapshot.batch ? '退出批量下载' : '批量下载')
+            .enabled(!this.blocked && !this.working && !this.batchDownloadPending && !this.loading)
+            .onClick(() => this.batchEntry())
+        }.width('100%').height(38)
+      } else {
+        Row({ space: 8 }) {
+          Text('分类').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.foreground())
+          Blank()
+          Button('搜索').fontSize(13).height(36).backgroundColor(this.surface()).fontColor(this.foreground()).onClick(() => this.onSearch())
+          Button('刷新').fontSize(13).height(36).backgroundColor(this.surface()).fontColor(this.foreground())
+            .enabled(!this.blocked && !this.working).onClick(() => this.navigate(this.route))
         }.width('100%')
-        if (this.filterExpanded) {
-          Column({ space: 3 }) {
-            ForEach(this.snapshot.filters, (filter: DiscoveryFilter) => { this.Filter(filter) }, (filter: DiscoveryFilter) => filter.key)
-          }.width('100%')
-        }
       }
       if (this.notice || this.error) {
         Row({ space: 8 }) {
           Text(this.error || this.notice).fontSize(12).fontColor(this.secondary()).layoutWeight(1).maxLines(3)
-          Button('官网处理').fontSize(12).height(32).backgroundColor(this.surface()).fontColor(this.accentColor)
+          Button('官网处理').fontSize(12).height(32).backgroundColor(this.surface()).fontColor(this.foreground())
             .onClick(() => this.onOpenOfficial(this.snapshot.url || this.route))
         }.width('100%').padding(10).backgroundColor(this.surface()).borderRadius(12)
       }
@@ -477,16 +460,15 @@ export struct NativeCategoryPage {
       } else if (this.items.length > 0) {
         WaterFlow({ scroller: this.scroller, footer: this.Footer }) {
           ForEach(this.items, (item: DiscoveryItem) => {
-            FlowItem() { this.Card(item) }.height(this.previewHeight(item) + 38).clip(true)
+            FlowItem() { this.Card(item) }.width('100%').aspectRatio(this.previewRatio(item))
           }, (item: DiscoveryItem) => item.thumbnail)
         }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(14).cachedCount(2).width('100%').layoutWeight(1).scrollBar(BarState.Off)
           .onAppear(() => this.restoreCategoryScroll())
-          .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => this.observeFilterScroll(offset, source))
-          .onScrollStop(() => { this.downwardFilterScroll = 0; })
       } else {
         Column({ space: 12 }) {
           Text(this.error ? '分类暂不可用' : '暂无相关内容').fontSize(16).fontColor(this.secondary())
-          Button('重新加载').height(38).backgroundColor(this.accentColor).fontColor('#FFFFFF').onClick(() => this.navigate(this.route))
+          Button('重新加载').height(38).backgroundColor(solidAccent(this.accentColor)).fontColor(solidAccentInk(this.accentColor))
+            .onClick(() => this.navigate(this.route))
         }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)
       }
       if (this.snapshot.batch && !this.loading) {

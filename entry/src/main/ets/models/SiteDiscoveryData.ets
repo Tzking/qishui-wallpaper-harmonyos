@@ -6,6 +6,9 @@ export class DiscoveryControl {
   selected: boolean = false;
   disabled: boolean = false;
   thumbnail: string = '';
+  // Bundled catalog controls carry the official /category route so the entry can
+  // open results without depending on a live discover DOM.
+  route: string = '';
 }
 
 export class DiscoveryGroup {

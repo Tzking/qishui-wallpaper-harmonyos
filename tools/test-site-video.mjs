@@ -127,7 +127,8 @@ test('native component keeps download user-triggered and observes delegate compl
   assert.match(component,/controls\(true\)\.autoPlay\(false\)/);
   assert.match(component,/objectFit\(ImageFit\.Contain\)/);
   assert.match(component,/\.onClick\(\(\) => this\.download\(\)\)/);
-  assert.match(component,/observer\.waitDownload/);
+  assert.match(component,/observer\.waitBoundDownload/);
+  assert.match(component,/downloadTask/);
   assert.match(component,/result\.state !== 'completed'/);
   assert.match(component,/\.onDisAppear\(\(\) => this\.stopPlayback\(\)\)/);
 });

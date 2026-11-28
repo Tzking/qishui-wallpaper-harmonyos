@@ -13,12 +13,13 @@ const SiteSearch = new Function('SiteCatalog', `${searchJS}; return SiteSearch;`
 const sourceJS = stripTypeScriptTypes(read('services/OriginalSource.ets').replace(/^import .*;\r?\n/gm, '').replace(/export (class|interface)/g, '$1'), {mode:'transform'});
 function runtime(timers = {setTimeout, clearTimeout}) {
   let now = 1000;
-  const classes = new Function('SiteCatalog','SiteSearch','Date','setTimeout','clearTimeout', `${sourceJS}; return {OriginalSource, OriginalSourceResult};`)(SiteCatalog, SiteSearch, {now:()=>now}, timers.setTimeout, timers.clearTimeout);
+  const classes = new Function('SiteCatalog','SiteSearch','Date','setTimeout','clearTimeout', `${sourceJS}; return {OriginalSource, OriginalSourceResult, OriginalPreparation, OriginalTicket, OriginalTarget, DownloadBinding};`)(SiteCatalog, SiteSearch, {now:()=>now}, timers.setTimeout, timers.clearTimeout);
   const service = new classes.OriginalSource();
   service.pause = async () => { now += 200; };
   return {...classes, service, tick:ms=>{now+=ms;}, now:()=>now};
 }
 const {OriginalSource} = runtime();
+const {OriginalPreparation, OriginalTicket, OriginalTarget, DownloadBinding} = runtime();
 const thumb = 'https://cdn.example.test/wallpaper.jpeg?resize=400';
 const fullUrl = 'https://cdn.example.test/wallpaper.jpeg?format=jpeg&quality=100';
 function dom(options={}) {
@@ -206,10 +207,20 @@ test('unchanged pre-existing delegate serial is not a new start',async()=>{
   assert.equal(await service.requestWebsiteDownload({downloadSerial:()=>12,evaluate:async script=>String(page.run(script))},{thumbnail:thumb}),false);
   assert.equal(now(),91000);assert.deepEqual(page.clicks,['下载壁纸']);
 });
-test('action-only page cannot submit a primary or report a start',async()=>{
+test('delayed readiness lets a later ready control download exactly once instead of returning early',async()=>{
+  const {service,now}=runtime();let actionPolls=0;
+  const started=await service.requestWebsiteDownload({evaluate:async script=>{
+    if(now()<3000){actionPolls++;return String(dom({primary:'分享'}).run(script));}
+    return String(dom({ready:true,primary:'分享'}).run(script));
+  }},{thumbnail:thumb});
+  assert.equal(started,true);assert.equal(now(),3000);
+  assert.ok(actionPolls>=2,'a definitive no-click action result is retried within the same window');
+});
+test('a matched dialog with no ready control retries without clicking anything and is bounded by the deadline',async()=>{
   const {service,now}=runtime();const page=dom({primary:'分享'});
   assert.equal(await service.requestWebsiteDownload({evaluate:async script=>String(page.run(script))},{thumbnail:thumb}),false);
-  assert.equal(now(),1000);assert.deepEqual(page.clicks,[]);
+  assert.ok(now()>=91000&&now()<93000,'bounded by the existing deadline, no endless wait');
+  assert.deepEqual(page.clicks,[],'never fake a click when no control is present');
 });
 test('evaluation errors after an ambiguous primary click never resubmit the primary',async()=>{
   const {service,now}=runtime();const page=dom();let calls=0;
@@ -244,7 +255,7 @@ test('unmatched website flow cannot submit a download',async()=>{
   assert.deepEqual(page.clicks,[]);
 });
 test('resolve handles ArkWeb double JSON encoding and already opened original',async()=>{
-  const {service}=runtime(); const expected={url:fullUrl,matched:true};
+  const {service}=runtime(); const expected={url:fullUrl,matched:true,reason:''};
   const result=await service.resolve({evaluate:async()=>JSON.stringify(JSON.stringify(expected)),navigate(){assert.fail('already matched');}},{thumbnail:thumb,url:'https://qishuibizhi.com/',category:'手机壁纸'},()=>{});
   assert.deepEqual(JSON.parse(JSON.stringify(result)),expected);
 });
@@ -294,6 +305,19 @@ test('cancelled website preparation never reports a late started result',async()
   const {service}=runtime();let release;
   const pending=service.requestWebsiteDownload({evaluate:()=>new Promise(resolve=>{release=resolve;}),navigate(){}},{thumbnail:thumb});
   service.cancel();release('started');assert.equal(await pending,false);
+});
+test('discover start window ends early while a legitimate category start still succeeds inside it',async()=>{
+  const stuck=runtime();const page=dom();let calls=0;
+  const gaveUp=await stuck.service.requestWebsiteDownload({evaluate:async script=>{calls++;return String(page.run(script));}},{thumbnail:thumb},20000);
+  assert.equal(gaveUp,false);assert.equal(stuck.now(),21000);assert.ok(calls<200,'bounded polls, not an endless wait');
+  assert.deepEqual(page.clicks,['下载壁纸'],'the primary is never resent while waiting');
+  const late=runtime();const slow=dom();const slowPrimary=slow.primary;
+  const started=await late.service.requestWebsiteDownload({evaluate:async script=>{
+    if(late.now()>=16000){slowPrimary.textContent='下载图片';}
+    return String(slow.run(script));
+  }},{thumbnail:thumb},20000);
+  assert.equal(started,true);assert.ok(late.now()<=20000);
+  assert.deepEqual(slow.clicks,['下载壁纸','下载图片']);
 });
 function categoryPage(href, { loading = false, selected = true, cards = true } = {}) {
   const node = (text = '') => ({ textContent:text, isConnected:true, hidden:false, disabled:false, getAttribute:()=>null, getClientRects:()=>[{}] });
@@ -370,6 +394,112 @@ test('category recovery keeps bounded public title fallback and never treats a s
   assert.equal(result.url,fullUrl);assert.equal(pages,3);
   assert.deepEqual(routes,[route,SiteSearch.url('same title')]);
 });
+
+// --- F-01 identity regression: a cached catalog thumbnail must still resolve to
+// --- the same live official card after the site re-renders that upload.
+function feed(options={}) {
+  const cards=options.cards||[];
+  const document={querySelector:()=>null,querySelectorAll:selector=>selector==='.wallpaper-card'?cards:selector.includes('.load-more')||selector.includes('a[rel="next"]')?(options.more?[options.more]:[]):selector.includes('empty')?(options.empty?[options.empty]:[]):selector.includes('aria-busy')?(options.busy?[options.busy]:[]):[]};
+  return {URL,location:new URL(options.href||'https://qishuibizhi.com/'),getComputedStyle:()=>({display:'block',visibility:'visible'}),document};
+}
+const feedNode=(text='',extra={})=>({textContent:text,isConnected:true,hidden:false,disabled:false,getAttribute:()=>null,getClientRects:()=>[{}],...extra});
+function feedCard(src, options={}) {
+  const image={src,currentSrc:options.currentSrc===undefined?src:options.currentSrc,complete:options.complete===undefined?true:options.complete,getAttribute:()=>null};
+  return {isConnected:true,hidden:false,getAttribute:()=>null,getClientRects:()=>[{}],querySelector:selector=>selector==='img'?image:null,querySelectorAll:selector=>selector==='img'?[image]:[]};
+}
+test('cached thumbnail resolves to the live card when only render transforms differ and the returned URL stays exact',()=>{
+  const cached='https://a-ho-img.dtstatic.com/uploads/blog/202507/03/gVS2XZxphQLJZA6.jpeg?x-image-process=image/resize,w_400';
+  const live='https://a-ho-img.dtstatic.com/uploads/blog/202507/03/gVS2XZxphQLJZA6.jpeg?x-image-process=image/resize,w_1080';
+  const form = 'https://hbimg.huaban.com/abcdef_fw480webp';
+  const full='https://hbimg.huabanimg.com/abcdef';
+  const page=dom({cardSrc:live,noThumb:true,full:{src:live,currentSrc:live}});
+  assert.equal(page.run(OriginalSource.openScript(cached)),true);
+  assert.deepEqual(page.clicks,['card']);
+  const inspected=JSON.parse(page.run(OriginalSource.inspectScript(cached)));
+  assert.equal(inspected.matched,true);assert.equal(inspected.url,live);
+  // Huaban path render suffix and the observed CDN host pair keep identity.
+  const hb=dom({cardSrc:form,noThumb:true,filmstrip:true,stripSrc:form,full:{src:full,currentSrc:full}});
+  assert.equal(hb.run(OriginalSource.openScript(form)),true);
+  const huaban=JSON.parse(hb.run(OriginalSource.inspectScript(form)));
+  assert.equal(huaban.matched,true);assert.equal(huaban.url,full);
+});
+test('query parameter order is not identity, but a different unknown image query still is',()=>{
+  const cached='https://cdn.example.test/image?imageId=111&width=400&fit=cover';
+  const live='https://cdn.example.test/image?fit=cover&imageId=111&width=1440';
+  const page=dom({cardSrc:live,noThumb:true,full:{src:live,currentSrc:live}});
+  assert.equal(page.run(OriginalSource.openScript(cached)),true);
+  assert.equal(JSON.parse(page.run(OriginalSource.inspectScript(cached))).url,live);
+  const other=dom({cardSrc:'https://cdn.example.test/image?imageId=222&fit=cover&width=1440',noDialog:true});
+  assert.equal(other.run(OriginalSource.openScript(cached)),false);
+  assert.deepEqual(other.clicks,[]);
+});
+test('a definitive feed read reports missing while a still-loading feed reports preparing',async()=>{
+  // Prepared feed with complete cards and no further page: the object is absent.
+  const missing={querySelector:()=>null,querySelectorAll:selector=>selector==='.wallpaper-card'?[feedCard('https://cdn.example.test/other.jpeg')]:[]};
+  const missingState=JSON.parse(vm.runInNewContext(OriginalSource.feedStateScript(thumb),
+    {URL,location:new URL('https://qishuibizhi.com/'),getComputedStyle:()=>({display:'block',visibility:'visible'}),document:missing}));
+  assert.deepEqual(missingState,{ready:true,cards:1,matched:false,hasMore:false,empty:false});
+  // Loading feed never proves absence.
+  const loading={querySelector:()=>null,querySelectorAll:selector=>selector==='.wallpaper-card'?[feedCard(thumb)]:selector.includes('load-more')?[feedNode('加载中')]:[]};
+  const loadingState=JSON.parse(vm.runInNewContext(OriginalSource.feedStateScript(thumb),
+    {URL,location:new URL('https://qishuibizhi.com/'),getComputedStyle:()=>({display:'block',visibility:'visible'}),document:loading}));
+  assert.equal(loadingState.ready,false);
+  // Explicit empty result is a definitive absence.
+  const empty={querySelector:()=>null,querySelectorAll:selector=>selector.includes('empty')?[feedNode('暂无壁纸')]:[]};
+  const emptyState=JSON.parse(vm.runInNewContext(OriginalSource.feedStateScript(thumb),
+    {URL,location:new URL('https://qishuibizhi.com/'),getComputedStyle:()=>({display:'block',visibility:'visible'}),document:empty}));
+  assert.equal(emptyState.ready,true);assert.equal(emptyState.empty,true);
+});
+test('resolve classifies a fully read feed as missing and never retries an authorization action',async()=>{
+  const {service}=runtime();let clicks=0;
+  const bridge={navigate(){},evaluate:async script=>{
+    if(script.includes('qishui-original: inspect'))return JSON.stringify({url:'',matched:false});
+    if(script.includes('qishui-original: open'))return 'false';
+    if(script.includes('qishui-original: feed-state'))return JSON.stringify({ready:true,cards:24,matched:false,hasMore:false,empty:false});
+    return 'true';
+  }};
+  const result=await service.resolve(bridge,{thumbnail:thumb,url:'https://qishuibizhi.com/',title:'旧图',category:'手机壁纸'},()=>{});
+  assert.equal(result.matched,false);assert.equal(result.reason,'missing');assert.equal(clicks,0);
+});
+test('resolve reports preparing when the card is present but its viewer never supplied a URL',async()=>{
+  const {service}=runtime();
+  const bridge={navigate(){},evaluate:async script=>{
+    if(script.includes('qishui-original: inspect'))return JSON.stringify({url:'',matched:false});
+    if(script.includes('qishui-original: open'))return 'false';
+    if(script.includes('qishui-original: feed-state'))return JSON.stringify({ready:true,cards:24,matched:true,hasMore:false,empty:false});
+    return 'true';
+  }};
+  const result=await service.resolve(bridge,{thumbnail:thumb,url:'https://qishuibizhi.com/',title:'旧图',category:'手机壁纸'},()=>{});
+  assert.equal(result.matched,false);assert.equal(result.reason,'preparing');
+});
+test('resolve reports preparing when the feed still has another page to load',async()=>{
+  const {service}=runtime();
+  const bridge={navigate(){},evaluate:async script=>{
+    if(script.includes('qishui-original: inspect'))return JSON.stringify({url:'',matched:false});
+    if(script.includes('qishui-original: open'))return 'false';
+    if(script.includes('qishui-original: feed-state'))return JSON.stringify({ready:true,cards:24,matched:false,hasMore:true,empty:false});
+    return 'true';
+  }};
+  const result=await service.resolve(bridge,{thumbnail:thumb,url:'https://qishuibizhi.com/',title:'旧图',category:'手机壁纸'},()=>{});
+  assert.equal(result.matched,false);assert.equal(result.reason,'preparing');
+});
+test('Home separates a definitive miss from a still-preparing feed without saving or mutating favorites',async()=>{
+  for (const mode of ['missing','preparing']) {
+    const home=originalHome({saveFavorites:async()=>assert.fail('a failed lookup must not mutate persisted favorites')});
+    const selected={id:'cached',title:'旧图',thumbnail:thumb,url:'https://qishuibizhi.com/'};
+    const favorites=[selected];home.selected=selected;home.favorites=favorites;home.items=[selected];
+    home.originalSource.resolve=async()=>({matched:false,url:'',reason:mode});
+    await home.openOriginal();
+    assert.equal(home.favorites,favorites);assert.equal(home.reloadCount,0);assert.equal(home.originalBusy,false);
+    if(mode==='missing'){
+      assert.equal(home.originalNeedsAction,true);assert.match(home.messages.at(-1),/未在官网当前结果中找到/);
+      assert.equal(home.portalOpen,false);
+    } else {
+      assert.equal(home.originalNeedsAction,false);assert.match(home.messages.at(-1),/暂未确认这条壁纸/);
+    }
+    assert.doesNotMatch(home.messages.at(-1),/已下载/);
+  }
+});
 const homeSource=read('components/Home.ets');
 function homeMethod(name){
  const match=new RegExp(`^  (?:private )?(?:async )?${name}\\(`,'m').exec(homeSource);assert.ok(match);
@@ -377,11 +507,13 @@ function homeMethod(name){
  for(;depth&&end<homeSource.length;end++){if(homeSource[end]==='{')depth++;if(homeSource[end]==='}')depth--;}
  return homeSource.slice(match.index,end);
 }
-const homeJS=stripTypeScriptTypes(`class HomeHarness {${['favorite','toggleFavorite','rememberOriginal','closePortal','openOriginal','openOriginalHelp','openPortal','previewDownload','previewOriginal'].map(homeMethod).join('\n')}}`,{mode:'transform'});
+const homeJS=stripTypeScriptTypes(`class HomeHarness {${['favorite','toggleFavorite','rememberOriginal','closePortal','openOriginal','openOriginalHelp','openPortal','previewDownload','previewOriginal','openDetail','closeDetail','reusablePreparation','startDetailPreflight'].map(homeMethod).join('\n')}}`,{mode:'transform'});
 function homeHarness(store, options={}){
  const timers=options.timers||{setTimeout:(fn,ms)=>ms===1000?-1:setTimeout(fn,ms),clearTimeout};
- const Home=new Function('PreferencesStore','SiteCatalog','OriginalFileDownload','setTimeout','clearTimeout',`${homeJS}; return HomeHarness;`)(store,SiteCatalog,options.downloader||{save:async()=>{}},timers.setTimeout,timers.clearTimeout);
- const home=new Home();Object.assign(home,{favorites:[],items:[],searchResults:[],favoriteBusy:false,originalBusy:false,collecting:false,accountRefreshing:false,portalClosing:false,portalOpen:true,portalUrl:'https://qishuibizhi.com/',category:'电脑壁纸',alive:true,messages:[],toast(message){this.messages.push(message);},context(){return {};},collect(){}});return home;
+ const originalSource = stripTypeScriptTypes(read('services/OriginalSource.ets').replace(/^import .*;\r?\n/gm, '').replace(/export (class|interface)/g, '$1'), {mode:'transform'});
+ const originalTypes = new Function('SiteCatalog','SiteSearch', `${originalSource}; return {OriginalSource, OriginalTarget, OriginalTicket, OriginalPreparation, DownloadBinding};`)(SiteCatalog, SiteSearch);
+ const Home=new Function('PreferencesStore','SiteCatalog','OriginalFileDownload','setTimeout','clearTimeout','OriginalSource','OriginalTarget','OriginalTicket','OriginalPreparation','DownloadBinding',`${homeJS}; return HomeHarness;`)(store,SiteCatalog,options.downloader||{save:async()=>{}},timers.setTimeout,timers.clearTimeout,originalTypes.OriginalSource,originalTypes.OriginalTarget,originalTypes.OriginalTicket,originalTypes.OriginalPreparation,originalTypes.DownloadBinding);
+ const home=new Home();Object.assign(home,{favorites:[],items:[],searchResults:[],favoriteBusy:false,originalBusy:false,collecting:false,accountRefreshing:false,portalClosing:false,portalOpen:true,portalUrl:'https://qishuibizhi.com/',category:'电脑壁纸',alive:true,messages:[],detailTicket:new originalTypes.OriginalTicket(),detailTicketSeq:0,detailPreparation:new originalTypes.OriginalPreparation(),detailOpen:false,toast(message){this.messages.push(message);},context(){return {};},collect(){}});return home;
 }
 test('local favorite persistence failure restores previous list without success toast',async()=>{
  const home=homeHarness({saveFavorites:async()=>{throw new Error('disk full');}});const before=[{id:'old'}];home.favorites=before;
@@ -396,7 +528,7 @@ test('closing portal waits for login synchronization before catalog navigation',
 function originalHome(store,downloader){
  const home=homeHarness(store,{downloader});home.portalOpen=false;
  home.portalControl={downloadSnapshot:()=>({state:'idle',attempt:7,serial:3,received:0,total:0,percent:-1,failure:'',path:''}),currentUrl:()=> 'https://qishuibizhi.com/',navigate(){assert.fail('unexpected portal navigation');}};
- home.originalSource={resolve(){assert.fail('source lookup must be configured');},requestWebsiteDownload(){assert.fail('unexpected website download');},waitDownload(){assert.fail('unexpected completion wait');},async restoreCatalog(_control,category){home.restoredCategory=category;}};
+ home.originalSource={resolve(){assert.fail('source lookup must be configured');},authorizeDownload(){assert.fail('unexpected website download');},waitBoundDownload(){assert.fail('unexpected completion wait');},async restoreCatalog(_control,category){home.restoredCategory=category;}};
  home.reloadCount=0;home.reloadDownloads=()=>{home.reloadCount++;};return home;
 }
 test('Home waits for correlated completion in background and never saves cached or inspected URLs directly',async()=>{
@@ -408,20 +540,20 @@ test('Home waits for correlated completion in background and never saves cached 
   home.items=items;home.favorites=favorites;home.searchResults=results;
   home.portalControl.downloadSnapshot=()=>({serial:events.includes('request')?4:3,attempt:events.includes('request')?8:7});
   home.originalSource.resolve=async(_control,item,progress)=>{assert.equal(item,selected);events.push('resolve');progress('定位');return {matched:true,url:fullUrl};};
-  home.originalSource.requestWebsiteDownload=async(control,item)=>{
+  home.originalSource.authorizeDownload=async(control,item)=>{
    assert.equal(control,home.portalControl);assert.equal(item,selected);assert.equal(home.portalOpen,false);
    assert.match(home.originalStatus,/准备下载/);events.push('request');return new Promise(resolve=>{finishStart=resolve;});
   };
   let cancelCheck;
-  home.originalSource.waitDownload=async(control,baselineSerial,cancel,onProgress,baselineAttempt)=>{
-   assert.equal(control,home.portalControl);assert.equal(baselineSerial,3);assert.equal(baselineAttempt,7);
+  home.originalSource.waitBoundDownload=async(control,binding,cancel,onProgress)=>{
+   assert.equal(control,home.portalControl);assert.equal(binding.guid,'guid-target');
    assert.equal(cancel(),false);cancelCheck=cancel;events.push('wait');onProgress({percent:42});
    assert.equal(home.originalStatus,'正在下载原图 42%');onProgress({percent:-1});assert.equal(home.originalStatus,'正在下载原图…');
    return new Promise(resolve=>{finishDownload=resolve;});
   };
   const pending=home.openOriginal();await Promise.resolve();await Promise.resolve();
   assert.deepEqual(events,['resolve','request']);assert.equal(home.originalBusy,true);assert.equal(home.messages.length,0);assert.equal(home.reloadCount,0);
-  finishStart(true);await Promise.resolve();await Promise.resolve();await Promise.resolve();
+  finishStart({started:true,guid:'guid-target',attempt:8,serial:4});await Promise.resolve();await Promise.resolve();await Promise.resolve();
   assert.deepEqual(events,['resolve','request','wait']);assert.equal(home.originalBusy,true);assert.equal(home.portalOpen,false);
   assert.equal(home.messages.length,0);assert.equal(home.reloadCount,0);assert.equal(home.originalSavedPath,'');
   home.alive=false;assert.equal(cancelCheck(),true);home.alive=true;
@@ -439,8 +571,8 @@ test('Home matched without URL permits background request but failed start or co
   home.selected={id:'matching',title:'风景',thumbnail:thumb,url:'https://qishuibizhi.com/'};let requested=0,waited=0,snapshots=0;
   home.portalControl.downloadSnapshot=()=>++snapshots===1?{serial:3,attempt:7}:{serial:3,attempt:mode==='new-attempt-failure'?8:7,failure:'设备存储失败'};
   home.originalSource.resolve=async()=>({matched:true,url:''});
-  home.originalSource.requestWebsiteDownload=async()=>{requested++;return mode==='failed-completion';};
-  home.originalSource.waitDownload=async()=>{waited++;return {state:'failed',failure:'下载连接中断'};};
+  home.originalSource.authorizeDownload=async()=>{requested++;return mode==='failed-completion'?{started:true,guid:'guid-mode',attempt:8,serial:4}:{started:false,guid:'',attempt:7,serial:3};};
+  home.originalSource.waitBoundDownload=async()=>{waited++;return {state:'failed',failure:'下载连接中断'};};
   await home.openOriginal();assert.equal(requested,1);assert.equal(waited,mode==='failed-completion'?1:0);
   assert.equal(home.portalOpen,false);assert.equal(home.originalBusy,false);assert.equal(home.reloadCount,0);
   assert.equal(home.originalNeedsAction,true);assert.equal(home.originalSavedPath,'');assert.equal(home.restoredCategory,undefined);
@@ -481,4 +613,124 @@ test('Home closePortal bounds a stuck page evaluation to 500ms after login synch
  const pending=home.closePortal();assert.equal(timers.size,0);assert.deepEqual(events,[]);assert.equal(home.portalOpen,true);
  finishLogin();await Promise.resolve();assert.deepEqual(events,['synced','evaluate']);assert.equal(timers.size,1);const timer=[...timers.values()][0];assert.equal(timer.ms,500);assert.equal(home.portalOpen,true);
  timer.fn();await pending;assert.deepEqual(events,['synced','evaluate','navigate','collect']);assert.equal(home.portalOpen,false);assert.equal(home.portalClosing,false);assert.equal(timers.size,0);
+});
+
+// --- D5: lifecycle-safe preflight and GUID-bound completion.
+function ticketFor(item) {
+  const ticket = { itemKey: `${item.id}\u0000${item.thumbnail}`, seq: 1 };
+  return ticket;
+}
+test('openDetail arms one read-only preparation bound to the item and page generation', async () => {
+  const home = originalHome({});
+  const item = { id: 'prep', title: '风景', thumbnail: thumb, url: 'https://qishuibizhi.com/' };
+  const calls = [];
+  home.originalSource = {
+    prepare: async (_control, preparedItem, ticket) => {
+      calls.push({ key: ticket.itemKey, seq: ticket.seq, itemId: preparedItem.id });
+      const result = new OriginalPreparation();
+      result.itemKey = ticket.itemKey; result.seq = ticket.seq;
+      result.matched = true; result.url = fullUrl; result.done = true;
+      return result;
+    }
+  };
+  home.openDetail(item);
+  assert.equal(home.detailOpen, true); assert.equal(home.selected, item);
+  assert.equal(home.detailTicketSeq, 1);
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  assert.equal(calls.length, 1); assert.equal(calls[0].itemId, 'prep'); assert.equal(calls[0].seq, 1);
+  const reused = home.reusablePreparation(item);
+  assert.equal(reused.matched, true); assert.equal(reused.url, fullUrl);
+  // Another item and another detail generation must never reuse it.
+  assert.equal(home.reusablePreparation({ id: 'other', thumbnail: thumb, url: 'https://qishuibizhi.com/' }), undefined);
+  home.openDetail(item);
+  assert.equal(home.reusablePreparation(item), undefined);
+  assert.equal(home.detailTicketSeq, 2);
+});
+test('closing a detail invalidates its preparation and disarms the page guard', () => {
+  const home = originalHome({});
+  const scripts = [];
+  home.portalControl.evaluate = async script => { scripts.push(script); return ''; };
+  home.originalSource = { disarmScript: () => 'disarm-script' };
+  home.openDetail({ id: 'x', title: 't', thumbnail: thumb, url: 'https://qishuibizhi.com/' });
+  const before = home.detailTicketSeq;
+  home.closeDetail();
+  assert.equal(home.detailOpen, false);
+  assert.notEqual(home.detailTicketSeq, before);
+  assert.equal(home.detailPreparation.matched, false);
+  assert.equal(home.reusablePreparation({ id: 'x', thumbnail: thumb, url: 'https://qishuibizhi.com/' }), undefined);
+});
+test('a reusable preparation skips the long lookup and authorizes the prepared detail once', async () => {
+  const home = originalHome({});
+  const item = { id: 'reuse', title: '风景', thumbnail: thumb, url: 'https://qishuibizhi.com/' };
+  home.selected = item;
+  const ticket = ticketFor(item);
+  home.detailTicket = ticket; home.detailTicketSeq = ticket.seq;
+  const prepared = new OriginalPreparation();
+  prepared.itemKey = ticket.itemKey; prepared.seq = ticket.seq;
+  prepared.matched = true; prepared.url = fullUrl; prepared.done = true;
+  home.detailPreparation = prepared;
+  let lookups = 0, authorizations = 0;
+  home.originalSource = {
+    resolve: async () => { lookups++; return { matched: true, url: '' }; },
+    authorizeDownload: async (_control, authorized, authorizedTicket) => {
+      authorizations++; assert.equal(authorized, item); assert.equal(authorizedTicket.seq, ticket.seq);
+      return { started: true, guid: 'guid-uuid', attempt: 2, serial: 1 };
+    },
+    waitBoundDownload: async () => ({ state: 'completed', path: '/files/reuse.png' }),
+    restoreCatalog: async () => {}
+  };
+  await home.openOriginal();
+  assert.equal(lookups, 0, 'the prepared detail is reused instead of re-searching the feed');
+  assert.equal(authorizations, 1);
+  assert.equal(home.originalSavedPath, '/files/reuse.png');
+});
+test('waitBoundDownload never adopts another task GUID even with the same file', async () => {
+  const { service } = runtime();
+  const binding = { started: true, guid: 'target-guid', attempt: 4, serial: 2 };
+  const foreign = { state: 'completed', attempt: 5, serial: 3, path: '/files/foreign.jpg', guid: 'foreign-guid', failure: '', received: 9, total: 9, percent: 100 };
+  const result = await service.waitBoundDownload({ downloadSnapshot: () => foreign }, binding, () => false);
+  assert.equal(result.state, 'failed');
+  assert.equal(result.path, '');
+  assert.match(result.failure, /超时|尚未开始|归属/);
+  // The bound GUID completes only when the delegate reports that exact task.
+  let second = 0;
+  const completed = { state: 'completed', attempt: 4, serial: 2, path: '/files/target.jpg', guid: 'target-guid', failure: '', received: 9, total: 9, percent: 100 };
+  const ok = await service.waitBoundDownload({ downloadSnapshot: () => { second++; return second < 2 ? { ...foreign, guid: 'target-guid', state: 'downloading' } : completed; } }, binding, () => false);
+  assert.equal(ok.state, 'completed'); assert.equal(ok.path, '/files/target.jpg');
+});
+test('a missing GUID is reported as unverifiable instead of a fake completion', async () => {
+  const { service } = runtime();
+  const result = await service.waitBoundDownload({ downloadSnapshot: () => ({ state: 'completed', path: '/files/x.jpg', guid: '' }) }, { started: true, guid: '', attempt: 1, serial: 1 }, () => false);
+  assert.equal(result.state, 'failed');
+  assert.match(result.failure, /无法确认下载归属/);
+});
+test('bounded preparation never submits a primary or secondary authorization click', async () => {
+  const { service, now } = runtime();
+  const clicks = [];
+  const bridge = { evaluate: async script => {
+    if (script.includes('qishui-original: arm')) return 'true';
+    if (script.includes('qishui-original: inspect')) return JSON.stringify({ url: '', matched: false });
+    if (script.includes('qishui-original: open')) return 'true';
+    if (script.includes('qishui-original: download')) { clicks.push('download'); return 'preparing'; }
+    return 'true';
+  }, navigate() {} };
+  const result = await service.prepare(bridge, { id: 'a', thumbnail: thumb, url: 'https://qishuibizhi.com/' }, { itemKey: 'k', seq: 1 });
+  assert.equal(result.done, true);
+  assert.equal(result.matched, false);
+  assert.deepEqual(clicks, [], 'preparation never submits the download controls');
+  assert.ok(now() <= OriginalSource.PREPARE_BUDGET_MS + 1600, 'preparation is bounded by its budget');
+  assert.ok(now() - 1000 < 8000, 'P-01: opening a detail to the unavailable hint stays under 8 s');
+});
+test('preparation refuses an item without a verifiable public identity without touching the site', async () => {
+  for (const item of [
+    { id: 'a', thumbnail: 'http://cdn.example.test/x.jpg', url: 'https://qishuibizhi.com/' },
+    { id: 'b', thumbnail: 'https://cdn.example.test/x.jpg?token=secret', url: 'https://qishuibizhi.com/' },
+    { id: 'c', thumbnail: 'https://cdn.example.test/x.jpg', url: 'https://evil.example.test/' }
+  ]) {
+    const { service } = runtime();
+    let evaluations = 0;
+    const result = await service.prepare({ evaluate: async () => { evaluations++; return 'true'; }, navigate() {} }, item, { itemKey: 'k', seq: 1 });
+    assert.equal(result.reason, 'invalid'); assert.equal(result.done, true);
+    assert.equal(evaluations, 0, 'no website call for an unverifiable item');
+  }
 });

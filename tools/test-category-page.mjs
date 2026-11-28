@@ -17,11 +17,14 @@ function harness() {
     .replace(/^import .*;\s*$/gm, '').replace(/@\w+(?:\('[^']*'\))?\s*/g, '')
     .replace('export struct NativeCategoryPage', 'class NativeCategoryPage') + '\n}';
   const code = plain(read('models/Wallpaper.ets')) + plain(read('models/SiteDiscoveryData.ets')) +
-    plain(read('services/SiteCatalog.ets')) + plain(read('services/SiteDiscovery.ets')) + plain(prefix);
+    plain(read('services/SiteCatalog.ets')) + plain(read('services/SiteDiscovery.ets')) +
+    plain(read('models/BrowseHeader.ets')) + plain(read('models/CategoryCatalog.ets')) + plain(prefix);
   const ScrollSource = { DRAG: 0, FLING: 1, OTHER_USER_INPUT: 3, SCROLLER: 6 };
-  const Page = new Function('Scroller', 'ScrollSource', 'Date', 'setInterval', 'clearInterval', `${code};return NativeCategoryPage;`)(
-    Scroller, ScrollSource, { now: () => clock }, callback => { const id = ++nextInterval; intervals.set(id, callback); return id; }, id => intervals.delete(id));
+  const resource = name => ({ media: name });
+  const Page = new Function('Scroller', 'ScrollSource', 'Curve', 'Date', 'setInterval', 'clearInterval', '$r', `${code};return NativeCategoryPage;`)(
+    Scroller, ScrollSource, { EaseOut: 0 }, { now: () => clock }, callback => { const id = ++nextInterval; intervals.set(id, callback); return id; }, id => intervals.delete(id), resource);
   const page = new Page(); const routes = []; const scripts = [];
+  page.getUIContext = () => ({ animateTo: (_options, update) => update() });
   let snapshot = { ready: true, url: 'https://qishuibizhi.com/category?kind=image&channel=phone&sort=recommend', mode: 'results', signature: 'a', items: [], groups: [], channels: [], filters: [], batch: false, batchActions: [], hasMore: true, notice: '' };
   page.bridge = { currentUrl: () => snapshot.url, navigate: url => routes.push(url), evaluate: async script => { scripts.push(script); return JSON.stringify(snapshot); } };
   return { page, Page, routes, scripts, intervals, tick: value => { clock += value; }, setSnapshot: value => { snapshot = value; }, snapshot: () => snapshot };
@@ -69,19 +72,18 @@ test('active category capacity retains its first 2000 items and does not recycle
   assert.equal(page.items.length, 2000); assert.equal(page.items[0].id, 'old-0'); assert.equal(page.items.at(-1).id, 'old-1999');
 });
 
-test('downward browsing collapses filters and manual expand survives inertia and upward scroll', () => {
-  const { page } = harness();
-  page.observeFilterScroll(500, 6); // Scroller API restoration
-  page.observeFilterScroll(20, 0); // drag
-  page.observeFilterScroll(-5, 0);
-  page.observeFilterScroll(20, 0);
-  assert.equal(page.filterExpanded, true);
-  page.observeFilterScroll(12, 0);
-  assert.equal(page.filterExpanded, false);
-  page.toggleFilters();
-  page.observeFilterScroll(200, 1); // inertial fling
-  page.observeFilterScroll(-200, 0);
-  assert.equal(page.filterExpanded, true);
+test('results no longer expose filter or clear controls while back keeps switching categories', async () => {
+  const h = harness(); const { page } = h;
+  assert.equal(page.filterExpanded, undefined, 'no filter collapse state remains on the page');
+  assert.equal(page.observeFilterScroll, undefined);
+  assert.equal(page.toggleFilters, undefined);
+  assert.equal(page.clearFilters, undefined);
+  // Back to the category entry is still wired to the overview route.
+  page.active = true; page.alive = true; page.loading = false;
+  const overview = 'https://qishuibizhi.com/discover?discover=category';
+  page.navigate(overview);
+  assert.deepEqual(h.routes, [overview]);
+  assert.equal(page.route, overview);
 });
 
 test('return to top resets the active category scroller and its saved position', () => {
@@ -114,4 +116,47 @@ test('batch observation reports a new start failure and keeps a fixed total dead
   page.batchDownloadPending = true; page.batchDeadline = 400000;
   state = { state: 'failed', serial: 4, attempt: 9, failure: 'Download could not start' };
   page.observeBatchDownload(); assert.equal(page.batchDownloadPending, false); assert.equal(page.notice, state.failure);
+});
+
+test('cold entry renders four packaged groups immediately without network or spinner', async () => {
+  const h = harness(); const { page } = h;
+  // Module-level seed comes from the bundled catalog, so a fresh page needs no DOM.
+  assert.equal(page.snapshot.ready, true);
+  assert.equal(page.snapshot.mode, 'overview');
+  assert.deepEqual(page.snapshot.groups.map(group => group.label), ['视频', '手机壁纸', '厂商', '电脑壁纸']);
+  assert.equal(page.loading, false, 'no full-screen spinner before any bridge response');
+  // The first collect happens only after activation; until then no evaluate ran.
+  assert.equal(h.scripts.length, 0);
+  page.route = page.snapshot.url;
+  h.setSnapshot({ ...h.snapshot(), url: page.snapshot.url, mode: 'overview', ready: true });
+  page.active = true; page.alive = true; page.activationChanged();
+  await Promise.resolve();
+  assert.equal(page.loading, false);
+  assert.deepEqual(h.routes, [], 'a same-route resume must not navigate away');
+});
+
+test('bundled category card and view-all open their official route without a live DOM click', async () => {
+  const h = harness(); const { page } = h;
+  page.active = true; page.alive = true; page.loading = false;
+  const card = page.snapshot.groups[1].cards[5];
+  await page.choose(card);
+  assert.deepEqual(h.routes, [card.route]);
+  assert.equal(h.scripts.length, 0, 'bundled cards never fall back to DOM action scripts');
+  const all = page.snapshot.groups[2].all;
+  await page.choose(all);
+  assert.equal(h.routes.at(-1), all.route);
+  assert.match(all.route, /kind=brand&channel=phone&sort=recommend$/);
+});
+
+test('mixed portrait and landscape previews keep proportional ratio and clip to the image bounds', () => {
+  const { page } = harness();
+  assert.equal(page.previewRatio({ width: 1080, height: 1920 }), 0.5625);
+  assert.equal(page.previewRatio({ width: 1920, height: 1080 }), 1.7777777777777777);
+  assert.equal(page.previewRatio({ width: 0, height: 0 }), 0.8, 'unknown dimensions fall back to a portrait ratio');
+  assert.equal(page.previewRatio({ width: 1, height: 4000 }), 0.5, 'extreme portraits clamp to 0.5');
+  assert.equal(page.previewRatio({ width: 4000, height: 1 }), 2.4, 'extreme landscapes clamp to 2.4');
+  const source = read('components/NativeCategoryPage.ets');
+  assert.match(source, /FlowItem\(\) \{ this\.Card\(item\) \}\.width\('100%'\)\.aspectRatio\(this\.previewRatio\(item\)\)/);
+  assert.match(source, /\.width\('100%'\)\.height\('100%'\)\.borderRadius\(14\)\.clip\(true\)/);
+  assert.doesNotMatch(source, /previewHeight/);
 });

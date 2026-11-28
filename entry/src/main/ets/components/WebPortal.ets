@@ -4,13 +4,18 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { DownloadStore } from '../services/DownloadStore';
 import { SiteAccount } from '../services/SiteAccount';
 import { AccountProfile } from '../models/AccountProfile';
-import { OriginalBridge, OriginalDownloadSnapshot } from '../services/OriginalSource';
+import { OriginalBridge, OriginalDownloadSnapshot, DownloadTaskRef } from '../services/OriginalSource';
 
 class PortalDownload {
   snapshot: OriginalDownloadSnapshot = new OriginalDownloadSnapshot();
   temporaryPath: string = '';
+  finalPath: string = '';
   renamedPath: string = '';
 }
+
+// Delegate tasks registered in this session, guid -> attempt, newest last. Kept
+// independently of the visible snapshot so authorization can bind to an exact
+// GUID without borrowing a concurrent download.
 
 const HOME_URL: string = 'https://qishuibizhi.com/';
 
@@ -25,6 +30,8 @@ export class PortalControl implements OriginalBridge {
   navigate: (url: string) => void = (url: string) => {};
   downloadSerial: () => number = () => 0;
   downloadSnapshot: () => OriginalDownloadSnapshot = () => new OriginalDownloadSnapshot();
+  downloadGuid: () => string = () => '';
+  downloadTask: (baselineAttempt: number) => DownloadTaskRef = (baselineAttempt: number) => new DownloadTaskRef();
 
   back(): boolean {
     return this.onBack();
@@ -65,6 +72,8 @@ export struct WebPortal {
   @State private progress: number = 0;
   @State private downloadStatus: string = '';
 
+  private tasks: Map<string, number> = new Map<string, number>();
+
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
@@ -76,9 +85,25 @@ export struct WebPortal {
   }
 
   aboutToAppear(): void {
+    this.tasks = new Map<string, number>();
     this.control.onBack = () => this.back();
     this.control.downloadSerial = () => this.startedDownloadSerial;
     this.control.downloadSnapshot = () => this.copyDownload(this.latestDownload);
+    this.control.downloadGuid = () => {
+      let latest: string = '';
+      let latestAttempt: number = -1;
+      this.tasks.forEach((attempt: number, guid: string) => {
+        if (attempt >= latestAttempt) { latest = guid; latestAttempt = attempt; }
+      });
+      return latest;
+    };
+    this.control.downloadTask = (baselineAttempt: number): DownloadTaskRef => {
+      const task = new DownloadTaskRef();
+      this.tasks.forEach((attempt: number, guid: string) => {
+        if (attempt > baselineAttempt) { task.guid = guid; task.attempt = attempt; }
+      });
+      return task;
+    };
     this.control.dismiss = () => this.dismiss();
     this.control.refreshAccount = (reload?: boolean) => reload ? this.reloadAccount() : this.refreshAccount();
     this.control.openAccount = () => {
@@ -115,16 +140,31 @@ export struct WebPortal {
       const download = new PortalDownload();
       download.snapshot.attempt = ++this.downloadAttempt;
       download.snapshot.serial = this.startedDownloadSerial;
+      try { download.snapshot.guid = item.getGuid(); } catch (_) { download.snapshot.guid = ''; }
       this.latestDownload = download.snapshot;
+      // Record the GUID before any start so a completion for this exact task can
+      // be bound to the click that created it, regardless of arrival order.
+      if (download.snapshot.guid.length > 0) {
+        this.tasks.set(download.snapshot.guid, download.snapshot.attempt);
+        if (this.tasks.size > 32) {
+          // Drop only the oldest entry; older GUIDs are never needed again.
+          let trimmed: boolean = false;
+          this.tasks.forEach((_attempt: number, guid: string) => {
+            if (!trimmed) { this.tasks.delete(guid); trimmed = true; }
+          });
+        }
+      }
       try {
         this.downloads.set(item.getGuid(), download);
         const destination = DownloadStore.createPath(this.context(), item.getSuggestedFileName());
         const separator = destination.lastIndexOf('/');
         const finalPath = `${destination.slice(0, separator + 1)}${download.snapshot.attempt}${destination.slice(separator + 1)}`;
-        const temporaryPath = `${finalPath}.part`;
+        const stamp = destination.slice(separator + 1).split('_', 1)[0];
+        const temporaryPath = `${destination.slice(0, separator + 1)}.web-${download.snapshot.attempt}-${stamp}.part`;
         if (fs.accessSync(temporaryPath) || fs.accessSync(finalPath)) { throw new Error('Destination exists'); }
         // Record ownership before start: a throwing start may still create this file.
         download.temporaryPath = temporaryPath;
+        download.finalPath = finalPath;
         item.start(temporaryPath);
         download.snapshot.serial = ++this.startedDownloadSerial;
         download.snapshot.state = 'downloading';
@@ -132,6 +172,7 @@ export struct WebPortal {
         this.downloadStatus = '正在下载壁纸…';
         this.toast('开始下载，完成后可在下载页查看');
       } catch (_) {
+        console.warn('[QishuiDiag] download.delegate.startFailed');
         try { item.cancel(); } catch (_) {}
         this.failDownload(download, '下载未能开始，请打开官网处理');
         try { this.downloads.delete(item.getGuid()); } catch (_) {}
@@ -152,8 +193,8 @@ export struct WebPortal {
           throw new Error('Unexpected download destination');
         }
         const stat = fs.lstatSync(temporaryPath);
-        const finalPath = temporaryPath.slice(0, -5);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || fs.accessSync(finalPath)) {
+        const finalPath = download.finalPath;
+        if (!finalPath || !stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || fs.accessSync(finalPath)) {
           throw new Error('Invalid download file');
         }
         fs.renameSync(temporaryPath, finalPath);
@@ -170,13 +211,16 @@ export struct WebPortal {
         download.snapshot.path = finalPath;
         download.snapshot.state = 'completed';
         download.temporaryPath = '';
+        download.finalPath = '';
         download.renamedPath = '';
       } catch (_) {
+        console.warn('[QishuiDiag] download.delegate.publishFailed');
         this.failDownload(download, '下载文件整理失败，请打开官网处理');
         this.downloads.delete(item.getGuid());
         return;
       }
       this.downloads.delete(item.getGuid());
+      console.info('[QishuiDiag] download.delegate.completed');
       this.downloadStatus = '下载完成，可在下载页导出到文件';
       this.toast('壁纸已下载');
       this.onDownloaded();
@@ -201,6 +245,7 @@ export struct WebPortal {
     snapshot.percent = source.percent;
     snapshot.failure = source.failure;
     snapshot.path = source.path;
+    snapshot.guid = source.guid;
     return snapshot;
   }
 
@@ -228,11 +273,11 @@ export struct WebPortal {
     // A post-rename stat may itself fail. The successful rename above already
     // proves this exact path came from our checked ordinary .part file, so do
     // not depend on another stat to remove an unverified final file.
-    if (temporaryPath.endsWith('.part') && download.renamedPath &&
-      download.renamedPath === temporaryPath.slice(0, -5)) {
+    if (download.renamedPath && download.renamedPath === download.finalPath) {
       try { fs.unlinkSync(download.renamedPath); } catch (_) {}
     }
     download.temporaryPath = '';
+    download.finalPath = '';
     download.renamedPath = '';
     this.downloadStatus = message;
     this.toast(message);
@@ -243,6 +288,8 @@ export struct WebPortal {
     this.control.onBack = () => false;
     this.control.downloadSerial = () => 0;
     this.control.downloadSnapshot = () => new OriginalDownloadSnapshot();
+    this.control.downloadGuid = () => '';
+    this.control.downloadTask = (baselineAttempt: number) => new DownloadTaskRef();
     this.control.dismiss = () => Promise.resolve();
     this.control.evaluate = (script: string): Promise<string> => Promise.resolve('');
     this.control.currentUrl = () => '';

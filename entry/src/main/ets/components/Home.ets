@@ -5,7 +5,8 @@ import { WallpaperDataSource } from '../models/WallpaperDataSource';
 import { PreferencesStore } from '../services/PreferencesStore';
 import { DownloadStore, DownloadRecord } from '../services/DownloadStore';
 import { PreviewDownload } from '../services/PreviewDownload';
-import { OriginalSource, OriginalDownloadSnapshot } from '../services/OriginalSource';
+import { OriginalSource, OriginalDownloadSnapshot, OriginalTicket, OriginalPreparation,
+  OriginalTarget, DownloadBinding } from '../services/OriginalSource';
 import { DownloadManager } from './DownloadManager';
 import { HdImagePreview } from './HdImagePreview';
 import { AccountAvatar } from './AccountAvatar';
@@ -20,11 +21,7 @@ import { PublicThumbnail } from './PublicThumbnail';
 import { NavigationShellOptions, NavigationShellContext, NavigationLayout } from '../models/NavigationShellOptions';
 import { AccountProfile } from '../models/AccountProfile';
 import { SiteAccount } from '../services/SiteAccount';
-
-interface SectionTitleContent {
-  title: string;
-  subtitle: string;
-}
+import { BrowseHeaderScroll, solidAccent, solidAccentInk } from '../models/BrowseHeader';
 
 class CatalogPayload {
   items: Wallpaper[] = [];
@@ -74,6 +71,8 @@ export struct Home {
   @State @Watch('updateFavoritesData') private localFavoritesFilter: string = '全部';
   @State private categoryResumeKey: number = 0;
   @State private categoryScrollTopKey: number = 0;
+  @State private discoveryExpanded: boolean = true;
+  private readonly discoveryScroll: BrowseHeaderScroll = new BrowseHeaderScroll();
   private lastNavTapIndex: number = -1;
   private lastNavTapAt: number = 0;
   @State private categoryActive: boolean = true;
@@ -96,6 +95,13 @@ export struct Home {
   @State private accountUncertain: boolean = false;
   private portalClosing: boolean = false;
   private originalSource: OriginalSource = new OriginalSource();
+  // Detail preflight: armed once per opened item/page generation. It is read-only
+  // and its result is reused by the later authorizing download; it never clicks
+  // the primary/secondary controls and never pages the public feed.
+  private detailTicket: OriginalTicket = new OriginalTicket();
+  private detailTicketSeq: number = 0;
+  private detailPreparation: OriginalPreparation = new OriginalPreparation();
+  private detailPreparationTask: Promise<void> | undefined = undefined;
   @State private colorInput: string = '#FF2442';
   @State @Watch('syncNavigationOptions') private viewportWidth: number = 390;
   @State private navigationOptions: NavigationShellOptions = new NavigationShellOptions();
@@ -232,7 +238,10 @@ export struct Home {
     }
   }
   private reloadDownloads(): void {
-    try { this.downloads = DownloadStore.list(this.context()); } catch (_) { this.toast('下载列表读取失败'); }
+    try { this.downloads = DownloadStore.list(this.context()); } catch (_) {
+      console.warn('[QishuiDiag] download.list.refreshFailed');
+      this.toast('下载列表读取失败');
+    }
   }
   private async exportFile(record: DownloadRecord): Promise<void> {
     try {
@@ -317,6 +326,89 @@ export struct Home {
       this.collect(0);
     } finally { this.portalClosing = false; }
   }
+  // Opening a detail arms one read-only preflight bound to this exact item and
+  // page generation. The native preview renders from local state immediately;
+  // the preflight result is only a prepared hint and never submits authorization.
+  private openDetail(item: Wallpaper): void {
+    this.selected = item;
+    this.detailOpen = true;
+    this.detailTicketSeq++;
+    const ticket = new OriginalTicket();
+    ticket.itemKey = OriginalTarget.key(item);
+    ticket.seq = this.detailTicketSeq;
+    this.detailTicket = ticket;
+    this.detailPreparation = new OriginalPreparation();
+    this.detailPreparation.itemKey = ticket.itemKey;
+    this.detailPreparation.seq = ticket.seq;
+    this.startDetailPreflight(ticket, item);
+  }
+  private closeDetail(): void {
+    if (!this.detailOpen) { return; }
+    this.detailOpen = false;
+    // A newer generation means no late preparation or queued website script may
+    // be reused for a detail the visitor already left.
+    this.detailTicketSeq++;
+    this.detailPreparation = new OriginalPreparation();
+    this.detailPreparationTask = undefined;
+    // Cancel a preparation still reading this page; an active authorized download
+    // is never cancelled just because the native detail was closed.
+    if (!this.originalBusy) {
+      try { this.originalSource.cancel(); } catch (_) {}
+      // The preparation may have opened the public card viewer behind the native
+      // detail; put the hidden website back on its list so collection can resume.
+      if (!this.portalOpen && this.portalControl.evaluate) {
+        this.portalControl.evaluate(SiteCatalog.closeCardScript()).catch(() => '');
+      }
+    }
+    if (this.portalControl.evaluate) {
+      this.portalControl.evaluate(OriginalSource.disarmScript()).catch(() => '');
+    }
+    if (this.alive && this.tab === 0 && !this.portalOpen && !this.originalBusy) { this.queueCollect(0, 800); }
+  }
+  private startDetailPreflight(ticket: OriginalTicket, item: Wallpaper): void {
+    if (this.portalOpen) { return; }
+    // Each opened detail gets its own bounded preparation. A newer detail bumps
+    // the service generation, so an older run finishes with done=false and is
+    // never written into the current detail's state.
+    const run = async (): Promise<void> => {
+      let prepared = new OriginalPreparation();
+      try {
+        prepared = await this.originalSource.prepare(this.portalControl, item, ticket);
+      } catch (_) {
+        prepared = new OriginalPreparation();
+      }
+      if (!prepared.done || !this.alive || !this.detailOpen) { return; }
+      const current = this.detailTicket;
+      if (current.seq !== ticket.seq || current.itemKey !== ticket.itemKey || this.selected.id !== item.id) { return; }
+      this.detailPreparation = prepared;
+      if (this.originalBusy) { return; }
+      if (prepared.reason === 'invalid') {
+        // Deterministic, immediate: this item has no verifiable public identity.
+        // Surface it without waiting for any click or website response.
+        this.originalItemId = item.id;
+        this.originalStatus = '这条壁纸缺少可核验的公开来源，请打开官网查看';
+        this.originalNeedsAction = true;
+        console.info('[QishuiDiag] original.prepare result=invalid');
+      } else if (prepared.matched) {
+        console.info('[QishuiDiag] original.prepare result=matched');
+      } else {
+        // Bounded failure path: the website entry never became usable within the
+        // preparation budget, so surface the unavailable hint now instead of
+        // leaving the detail silently pending until a download click.
+        this.originalItemId = item.id;
+        this.originalStatus = '暂未确认这条壁纸（官网详情未就绪），可稍后重试或打开官网，收藏仍保留';
+        this.originalNeedsAction = true;
+        console.info('[QishuiDiag] original.prepare result=preparing');
+      }
+    };
+    this.detailPreparationTask = run().catch(() => {});
+  }
+  private reusablePreparation(item: Wallpaper): OriginalPreparation | undefined {
+    const prepared = this.detailPreparation;
+    if (!prepared.done || !prepared.matched) { return undefined; }
+    if (prepared.seq !== this.detailTicket.seq || prepared.itemKey !== OriginalTarget.key(item)) { return undefined; }
+    return prepared;
+  }
   private async openOriginal(): Promise<void> {
     if (this.originalBusy) { return; }
     const item = this.selected;
@@ -334,27 +426,86 @@ export struct Home {
       }
       if (this.collecting || this.accountRefreshing) { throw new Error('网站正在同步，请稍后重试'); }
       if (!this.alive) { return; }
-      const result = await this.originalSource.resolve(this.portalControl, item,
-        (message: string) => { if (this.alive) { this.originalStatus = message; } });
+      // Reuse the read-only preparation made when this detail opened. It is only
+      // valid for the same item and the same detail generation; otherwise a fresh
+      // read-only lookup runs now and nothing from the earlier detail is reused.
+      const ticket = this.detailTicket;
+      // If the bounded preparation from this exact detail is still running, let
+      // it settle (its own deadline bounds this wait). Only when it finished
+      // unmatched does a fresh bounded lookup run below.
+      if (this.detailPreparationTask && !this.detailPreparation.done) {
+        let prepTimer: number = -1;
+        await Promise.race<void>([
+          this.detailPreparationTask,
+          new Promise<void>((resolve) => { prepTimer = setTimeout(() => resolve(), 6500); })
+        ]);
+        if (prepTimer !== -1) { clearTimeout(prepTimer); }
+        if (!this.alive) { return; }
+      }
+      const prepared = this.reusablePreparation(item);
+      let matched: boolean = false;
+      let observedUrl: string = '';
+      let reason: string = '';
+      const settledUnavailable = !prepared && this.detailPreparation.done &&
+        this.detailPreparation.seq === ticket.seq &&
+        this.detailPreparation.itemKey === OriginalTarget.key(item);
+      if (prepared) {
+        matched = true;
+        observedUrl = prepared.url;
+      } else if (settledUnavailable) {
+        // The bounded preparation for this same detail already concluded without
+        // a match. Exit bounded instead of re-searching the whole feed.
+        reason = this.detailPreparation.reason === 'invalid' ? 'invalid' : 'preparing';
+      } else {
+        const result = await this.originalSource.resolve(this.portalControl, item,
+          (message: string) => { if (this.alive) { this.originalStatus = message; } });
+        matched = result.matched;
+        observedUrl = result.url;
+        reason = result.reason;
+      }
       if (!this.alive) { return; }
-      if (!result.matched) {
-        throw new Error('这条缓存壁纸未在官网当前结果中找到，请刷新列表或前往官网搜索，收藏仍保留');
+      if (matched) {
+        console.info(`[QishuiDiag] original.resolve result=matched url=${observedUrl ? 'observed' : 'pending'} reused=${prepared ? 'yes' : 'no'}`);
+      } else {
+        console.info(`[QishuiDiag] original.resolve result=${reason === 'preparing' ? 'preparing' : 'missing'}`);
+      }
+      if (!matched) {
+        // A definitive miss means the public feed was read to its end and this
+        // object is absent. An explicit 'preparing' result means the feed or
+        // viewer never became usable, so never report it as absent.
+        if (reason === 'invalid') {
+          this.originalStatus = '这条壁纸缺少可核验的公开来源，请打开官网查看';
+          this.originalNeedsAction = true;
+          if (this.alive) { this.toast(this.originalStatus); }
+          return;
+        }
+        const missing = reason !== 'preparing';
+        this.originalStatus = missing ?
+          '这条缓存壁纸未在官网当前结果中找到，请刷新列表或前往官网搜索，收藏仍保留' :
+          '暂未确认这条壁纸（官网结果尚未读完或详情未就绪），请稍后重试，收藏仍保留';
+        this.originalNeedsAction = missing;
+        if (this.alive) { this.toast(this.originalStatus); }
+        return;
       }
       // Keep the authorized website session mounted behind the native detail.
       const baseline = this.portalControl.downloadSnapshot();
       this.originalStatus = '正在准备下载文件，可继续浏览…';
-      const started = await this.originalSource.requestWebsiteDownload(this.portalControl, item);
+      // A single authorization on the detail already prepared and verified. The
+      // discover entry bounds its start window so "一直等待" exits quickly; the
+      // category entry keeps the wider window the site's slower dialog needs.
+      const binding: DownloadBinding = await this.originalSource.authorizeDownload(
+        this.portalControl, item, ticket, this.tab === 0 ? 20000 : 90000);
       if (!this.alive) { return; }
-      if (!started) {
+      if (!binding.started) {
         const latest = this.portalControl.downloadSnapshot();
         throw new Error(latest.attempt > baseline.attempt && latest.failure ? latest.failure :
           '未能开始下载，可能需要登录、验证或检查下载额度，请打开官网处理');
       }
-      const saved = await this.originalSource.waitDownload(this.portalControl, baseline.serial,
+      const saved = await this.originalSource.waitBoundDownload(this.portalControl, binding,
         () => !this.alive, (snapshot: OriginalDownloadSnapshot) => {
           if (!this.alive) { return; }
           this.originalStatus = snapshot.percent >= 0 ? `正在下载原图 ${snapshot.percent}%` : '正在下载原图…';
-        }, baseline.attempt);
+        });
       if (!this.alive) { return; }
       if (saved.state !== 'completed') { throw new Error(saved.failure || '原图下载未完成，请重试'); }
       this.originalSavedPath = saved.path;
@@ -414,7 +565,7 @@ export struct Home {
     }
     if (this.filePreview.length > 0) { this.filePreview = ''; return true; }
     if (this.videoOpen) { this.videoOpen = false; return true; }
-    if (this.detailOpen) { this.detailOpen = false; return true; }
+    if (this.detailOpen) { this.closeDetail(); return true; }
     if (this.favoritesOpen) { this.favoritesOpen = false; return true; }
     if (this.tab !== 0) { this.selectTab(0); return true; }
     const now = Date.now();
@@ -469,6 +620,7 @@ export struct Home {
       .catch(() => { if (generation === this.catalogGeneration) { this.queueCollect(0, 800); } });
   }
   private resetCatalog(query: string): void {
+    this.setDiscoveryExpanded(true);
     this.catalogGeneration++;
     this.searchTerm = query;
     const state = this.catalogSession.switch(this.catalogKey(), query ? [] : this.items);
@@ -513,7 +665,10 @@ export struct Home {
     }
   }
   private async collect(attempt: number = 0): Promise<void> {
-    if (!this.alive || this.tab !== 0 || !this.serviceAttached || this.portalOpen || this.originalBusy || this.accountRefreshing) { return; }
+    // The detail preflight owns the shared website document while a wallpaper
+    // detail is open; the catalog collector must not navigate it underneath.
+    if (!this.alive || this.tab !== 0 || !this.serviceAttached || this.portalOpen || this.originalBusy ||
+      this.accountRefreshing || this.detailOpen) { return; }
     if (this.collecting) { this.queueCollect(attempt, 200); return; }
     this.collecting = true;
     const generation = this.catalogGeneration;
@@ -678,6 +833,7 @@ export struct Home {
     if (index === this.tab && index === this.lastNavTapIndex && elapsed >= 0 && elapsed <= 350) {
       this.lastNavTapIndex = -1;
       if (index === 1) { this.categoryScrollTopKey++; return; }
+      if (index === 0) { this.setDiscoveryExpanded(true); }
       const scroller = index === 0 ? this.catalogScroller() : index === 2 ? this.downloadsScroller :
         (this.favoritesOpen ? this.favoritesScroller : this.settingsScroller);
       scroller.scrollEdge(Edge.Top);
@@ -698,6 +854,23 @@ export struct Home {
     if (index === 2) { this.reloadDownloads(); }
   }
 
+  private setDiscoveryExpanded(expanded: boolean): void {
+    this.discoveryScroll.reset();
+    if (this.discoveryExpanded === expanded) { return; }
+    this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+      this.discoveryExpanded = expanded;
+    });
+  }
+
+  private observeDiscoveryScroll(delta: number, source: ScrollSource): void {
+    if (this.tab !== 0 || this.keyboardShown ||
+      (source !== ScrollSource.DRAG && source !== ScrollSource.OTHER_USER_INPUT)) { return; }
+    if (this.discoveryScroll.shouldToggle(delta, source, this.catalogScroller().currentOffset().yOffset,
+      this.discoveryExpanded)) {
+      this.setDiscoveryExpanded(!this.discoveryExpanded);
+    }
+  }
+
   @Builder
   private IconButton(icon: () => Resource, label: string, action: () => void) {
     Button({ type: ButtonType.Circle }) {
@@ -715,13 +888,6 @@ export struct Home {
       }
     }.width(44).height(44).backgroundColor(this.surface()).accessibilityText('刷新壁纸')
       .onClick(() => this.refreshCatalog())
-  }
-  @Builder
-  private SectionTitle($$: SectionTitleContent) {
-    Column({ space: 6 }) {
-      Text($$.title).fontSize(28).fontWeight(FontWeight.Bold).fontColor(this.foreground())
-      Text($$.subtitle).fontSize(13).fontColor(this.secondary())
-    }.alignItems(HorizontalAlign.Start).layoutWeight(1)
   }
   @Builder
   private EmptyState(icon: Resource, title: string, description: string) {
@@ -749,7 +915,7 @@ export struct Home {
         Stack({ alignContent: Alignment.BottomStart }) {
           PublicThumbnail({ url: item.thumbnail, fit: ImageFit.Cover, decodeWidth: 640, decodeHeight: 960,
             placeholderColor: this.line(), labelColor: this.secondary(),
-            onOpen: () => { this.selected = item; this.detailOpen = true; } })
+            onOpen: () => { this.openDetail(item); } })
             .width('100%').height('100%')
             .borderRadius(22).clip(true).accessibilityText(`${item.title}，查看壁纸详情`)
           this.ResolutionBadge(item)
@@ -769,21 +935,13 @@ export struct Home {
           Text(item.category || '汽水精选')
             .fontSize(11).fontColor(this.secondary()).width('100%')
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 4, right: 4, bottom: 4 })
-          .onClick(() => { this.selected = item; this.detailOpen = true; })
+          .onClick(() => { this.openDetail(item); })
       }
     }.alignItems(HorizontalAlign.Start)
   }
   @Builder
-  private CollectionPage() {
+  private CollectionHeader() {
     Column({ space: 10 }) {
-      if (this.isFavorites()) {
-        Row() {
-          this.IconButton(() => $r('sys.symbol.arrow_left'), '返回我的', () => { this.favoritesOpen = false; })
-          Text('本地收藏').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.foreground())
-          Blank()
-          Text(`${this.favorites.length} 张 · 保存在本机`).fontSize(12).fontColor(this.secondary())
-        }.width('100%').padding({ top: 6 })
-      }
       Row({ space: 10 }) {
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(18).fontColor([this.secondary()])
@@ -802,26 +960,61 @@ export struct Home {
         }.layoutWeight(1).padding({ left: 16, right: 4 }).backgroundColor(this.surface()).borderRadius(23)
         if (!this.isFavorites()) {
           Button('搜索').height(44).fontSize(14).padding({ left: 16, right: 16 })
-            .backgroundColor(this.settings.accentColor).fontColor(this.accentInk()).borderRadius(22)
+            .backgroundColor(solidAccent(this.settings.accentColor)).fontColor(solidAccentInk(this.settings.accentColor)).borderRadius(22)
             .onClick(() => this.submitSearch())
           this.CatalogRefreshButton()
         }
-      }.width('100%')
+      }.width('100%').height(46)
       Row({ space: 8 }) {
         ForEach(!this.isFavorites() ? ['手机壁纸', '电脑壁纸', '头像'] : ['全部', '横屏', '竖屏'], (label: string) => {
           Button(label).height(40).fontSize(14).layoutWeight(1).padding({ left: 4, right: 4 })
             .fontWeight((!this.isFavorites() ? (this.searchTerm ? '' : this.category) : this.localFavoritesFilter) === label ? FontWeight.Bold : FontWeight.Normal)
-            .backgroundColor((!this.isFavorites() ? (this.searchTerm ? '' : this.category) : this.localFavoritesFilter) === label ? this.settings.accentColor : this.surface())
-            .fontColor((!this.isFavorites() ? (this.searchTerm ? '' : this.category) : this.localFavoritesFilter) === label ? this.accentInk() : this.secondary())
+            .backgroundColor((!this.isFavorites() ? (this.searchTerm ? '' : this.category) : this.localFavoritesFilter) === label ? solidAccent(this.settings.accentColor) : this.surface())
+            .fontColor((!this.isFavorites() ? (this.searchTerm ? '' : this.category) : this.localFavoritesFilter) === label ? solidAccentInk(this.settings.accentColor) : this.secondary())
             .onClick(() => { if (!this.isFavorites()) { this.chooseCategory(label); } else { this.localFavoritesFilter = label; } })
         })
         Text(`${this.visibleItems().length} 张`).fontSize(12).fontColor(this.secondary())
-      }.width('100%')
+      }.width('100%').height(40)
+    }.width('100%').height(96)
+  }
+
+  @Builder
+  private CollectionPage() {
+    Column({ space: 10 }) {
+      if (this.isFavorites()) {
+        Row() {
+          this.IconButton(() => $r('sys.symbol.arrow_left'), '返回我的', () => { this.favoritesOpen = false; })
+          Text('本地收藏').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.foreground())
+          Blank()
+          Text(`${this.favorites.length} 张 · 保存在本机`).fontSize(12).fontColor(this.secondary())
+        }.width('100%').padding({ top: 6 })
+        this.CollectionHeader()
+      } else {
+        // Share one animated slot so the collapsed controls take no space in the expanded layout.
+        Stack({ alignContent: Alignment.TopStart }) {
+          Column() {
+            this.CollectionHeader()
+          }.width('100%').opacity(this.discoveryExpanded ? 1 : 0)
+            .enabled(this.discoveryExpanded).hitTestBehavior(this.discoveryExpanded ? HitTestMode.Default : HitTestMode.None)
+            .accessibilityLevel(this.discoveryExpanded ? 'auto' : 'no-hide-descendants')
+          Row({ space: 8 }) {
+            Text(this.searchTerm ? '全站搜索' : this.category).fontSize(16).fontWeight(FontWeight.Bold)
+              .fontColor(this.foreground()).layoutWeight(1).maxLines(1)
+            Text(`${this.visibleItems().length} 张`).fontSize(12).fontColor(this.secondary())
+            Button('展开筛选').height(44).fontSize(13)
+              .backgroundColor(this.surface()).fontColor(this.foreground())
+              .accessibilityText('展开发现筛选')
+              .onClick(() => this.setDiscoveryExpanded(true))
+          }.width('100%').height(44).opacity(this.discoveryExpanded ? 0 : 1)
+            .enabled(!this.discoveryExpanded).hitTestBehavior(this.discoveryExpanded ? HitTestMode.None : HitTestMode.Default)
+            .accessibilityLevel(this.discoveryExpanded ? 'no-hide-descendants' : 'auto')
+        }.width('100%').height(this.discoveryExpanded ? 96 : 44).clip(true)
+      }
       if (!this.isFavorites() && this.searchTerm.length > 0) {
         Row({ space: 8 }) {
           Text(`全站搜索 · ${this.searchTerm}`).fontSize(12).fontColor(this.secondary()).layoutWeight(1)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Button('返回推荐').fontSize(12).height(32).backgroundColor(Color.Transparent).fontColor(this.settings.accentColor)
+          Button('返回推荐').fontSize(12).height(32).backgroundColor(Color.Transparent).fontColor(this.foreground())
             .onClick(() => this.clearSearch())
         }.width('100%')
       }
@@ -841,6 +1034,9 @@ export struct Home {
         }.cachedCount(2).columnsTemplate(this.columns()).columnsGap(10).rowsGap(this.settings.compactMode ? 10 : 16)
           .layoutWeight(1).width('100%')
           .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
+          .onWillScroll((delta: number, _state: ScrollState, source: ScrollSource) => this.observeDiscoveryScroll(delta, source))
+          .onScrollStop(() => { this.discoveryScroll.reset(); })
+          .onReachStart(() => { if (this.tab === 0) { this.setDiscoveryExpanded(true); } })
       } else if (this.catalogLoading && !this.isFavorites()) {
         Column({ space: 16 }) {
           LoadingProgress().width(40).height(40).color(this.settings.accentColor)
@@ -902,7 +1098,10 @@ export struct Home {
   private SettingsPage() {
     Scroll(this.settingsScroller) {
       Column({ space: 10 }) {
-        Row() { this.SectionTitle({ title: '我的空间', subtitle: '把汽水，调成你喜欢的样子' }) }.padding({ top: 18, bottom: 16 })
+        Column({ space: 4 }) {
+          Text('我的空间').fontSize(23).fontWeight(FontWeight.Bold).fontColor(this.foreground())
+          Text('把汽水，调成你喜欢的样子').fontSize(12).fontColor(this.secondary())
+        }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 14 })
         Column({ space: 14 }) {
           Row({ space: 14 }) {
             AccountAvatar({ url: this.account.avatar, identity: `${this.account.profileUrl}|${this.account.displayName}`, diameter: 52,
@@ -920,7 +1119,8 @@ export struct Home {
           }.width('100%').onClick(() => this.openAccount())
           Row({ space: 10 }) {
             Button(this.account.status === 'signedIn' ? '管理账号' : '官网登录').height(42).layoutWeight(1)
-              .fontColor(this.accentInk()).backgroundColor(this.settings.accentColor).onClick(() => this.openAccount())
+              .fontColor(solidAccentInk(this.settings.accentColor)).backgroundColor(solidAccent(this.settings.accentColor))
+              .onClick(() => this.openAccount())
             Button(this.accountRefreshing ? '正在同步…' : '刷新状态').height(42).layoutWeight(1)
               .fontColor(this.foreground()).backgroundColor(this.pageBackground()).enabled(!this.accountRefreshing && !this.originalBusy)
               .onClick(() => this.refreshAccount(true))
@@ -954,8 +1154,8 @@ export struct Home {
             ForEach(['system', 'light', 'dark'], (mode: string) => {
               Button(mode === 'system' ? '跟随系统' : (mode === 'light' ? '浅色' : '深色'))
                 .layoutWeight(1).height(42).fontSize(13).padding({ left: 4, right: 4 })
-                .backgroundColor(this.settings.themeMode === mode ? this.settings.accentColor : this.pageBackground())
-                .fontColor(this.settings.themeMode === mode ? this.accentInk() : this.foreground())
+                .backgroundColor(this.settings.themeMode === mode ? solidAccent(this.settings.accentColor) : this.pageBackground())
+                .fontColor(this.settings.themeMode === mode ? solidAccentInk(this.settings.accentColor) : this.foreground())
                 .onClick(() => { this.settings.themeMode = mode; this.persistSettings(); })
             })
           }
@@ -976,7 +1176,7 @@ export struct Home {
             TextInput({ text: this.colorInput, placeholder: '#FF2442' }).layoutWeight(1).height(44)
               .fontColor(this.foreground()).backgroundColor(this.pageBackground()).maxLength(7)
               .onChange((value: string) => { this.colorInput = value; })
-            Button('应用').height(44).backgroundColor(this.settings.accentColor).fontColor(this.accentInk())
+            Button('应用').height(44).backgroundColor(solidAccent(this.settings.accentColor)).fontColor(solidAccentInk(this.settings.accentColor))
               .onClick(() => this.applyColor(this.colorInput))
           }
         }.padding(18).backgroundColor(this.surface()).borderRadius(22)
@@ -989,9 +1189,9 @@ export struct Home {
                 Button(count === 0 ? '自适应' : `${count} 列`).layoutWeight(1).height(40).fontSize(13)
                   .padding({ left: 4, right: 4 })
                   .backgroundColor((this.settings.adaptiveGrid ? count === 0 : count === this.settings.gridColumns) ?
-                    this.settings.accentColor : this.pageBackground())
+                    solidAccent(this.settings.accentColor) : this.pageBackground())
                   .fontColor((this.settings.adaptiveGrid ? count === 0 : count === this.settings.gridColumns) ?
-                    this.accentInk() : this.foreground())
+                    solidAccentInk(this.settings.accentColor) : this.foreground())
                   .onClick(() => {
                     this.settings.adaptiveGrid = count === 0;
                     if (count > 0) { this.settings.gridColumns = count; }
@@ -1019,7 +1219,7 @@ export struct Home {
         this.ServiceRow('意见反馈', '告诉我们你的想法', 'https://qishuibizhi.com/feedback')
         Text('本地收藏与外观设置保存在本机。账号、原图权限及云端数据由汽水网站提供。')
           .fontSize(12).fontColor(this.secondary()).lineHeight(20).width('100%').padding({ top: 16, bottom: 12 })
-        Text('汽水壁纸 · 2.3.1').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
+        Text('汽水壁纸 · 2.3.6').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
       }.padding({ left: 20, right: 20, bottom: this.scrollBottomInset() }).width('100%')
     }.scrollBar(BarState.Off).width('100%').height('100%')
   }
@@ -1027,7 +1227,7 @@ export struct Home {
   private DetailPage() {
     Column({ space: 14 }) {
       Row({ space: 12 }) {
-        this.IconButton(() => $r('sys.symbol.arrow_left'), '返回壁纸列表', () => { this.detailOpen = false; })
+        this.IconButton(() => $r('sys.symbol.arrow_left'), '返回壁纸列表', () => { this.closeDetail(); })
         Text('壁纸详情').fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.foreground()).layoutWeight(1)
         Button(this.favorite(this.selected) ? '已收藏' : '收藏').height(44).fontSize(13)
           .backgroundColor(this.surface()).fontColor(this.favorite(this.selected) ? this.settings.accentColor : this.foreground())
@@ -1084,11 +1284,16 @@ export struct Home {
   @Builder
   private NavigationItem(index: number, label: string, icon: Resource) {
     Column({ space: 2 }) {
-      SymbolGlyph(icon).fontSize(20).fontColor([this.tab === index ? this.accentInk() : this.secondary()])
+      if (index < 2) {
+        Image(icon).width(20).height(20).fillColor(this.tab === index ? solidAccentInk(this.settings.accentColor) : this.secondary())
+          .accessibilityLevel('no')
+      } else {
+        SymbolGlyph(icon).fontSize(20).fontColor([this.tab === index ? solidAccentInk(this.settings.accentColor) : this.secondary()])
+      }
       Text(label).fontSize(10).fontWeight(this.tab === index ? FontWeight.Bold : FontWeight.Normal)
-        .fontColor(this.tab === index ? this.accentInk() : this.secondary())
+        .fontColor(this.tab === index ? solidAccentInk(this.settings.accentColor) : this.secondary())
     }.layoutWeight(1).height(44).justifyContent(FlexAlign.Center).borderRadius(22)
-      .backgroundColor(this.tab === index ? this.settings.accentColor : Color.Transparent).accessibilityText(label)
+      .backgroundColor(this.tab === index ? solidAccent(this.settings.accentColor) : Color.Transparent).accessibilityText(label)
       .onClick(() => { this.handleNavTap(index); this.selectTab(index); })
   }
 
@@ -1098,7 +1303,7 @@ export struct Home {
     else if (this.tab === 1) {
       NativeCategoryPage({ bridge: this.portalControl, scrollTopKey: this.categoryScrollTopKey, resumeKey: this.categoryResumeKey, active: this.categoryActive && !this.portalOpen, blocked: this.originalBusy || this.accountRefreshing || this.videoOpen || this.detailOpen,
         accentColor: this.settings.accentColor, dark: this.dark(), bottomInset: this.scrollBottomInset(),
-        onSelectWallpaper: (item: Wallpaper) => { this.selected = item; this.detailOpen = true; },
+        onSelectWallpaper: (item: Wallpaper) => { this.openDetail(item); },
         onSelectVideo: (item: DiscoveryItem) => {
           this.selectedVideoSource = item.mediaUrl || '';
           this.selectedVideoTitle = item.title;
@@ -1119,8 +1324,8 @@ export struct Home {
       this.CurrentPage()
       if (!this.keyboardShown) {
         Row({ space: 4 }) {
-          this.NavigationItem(0, '发现', $r('sys.symbol.square_grid_2x2'))
-          this.NavigationItem(1, '分类', $r('sys.symbol.square_grid_2x2'))
+          this.NavigationItem(0, '发现', $r('app.media.nav_compass'))
+          this.NavigationItem(1, '分类', $r('app.media.nav_grid'))
           this.NavigationItem(2, '下载', $r('sys.symbol.arrow_down_circle'))
           this.NavigationItem(3, '我的', $r('sys.symbol.person'))
         }.padding(5).width('92%').constraintSize({ maxWidth: 480 }).borderRadius(27)
