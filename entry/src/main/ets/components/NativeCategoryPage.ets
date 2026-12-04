@@ -2,6 +2,7 @@ import { OriginalBridge } from '../services/OriginalSource';
 import { SiteDiscovery } from '../services/SiteDiscovery';
 import { SiteCatalog } from '../services/SiteCatalog';
 import { Wallpaper } from '../models/Wallpaper';
+import { toWallpaper } from '../models/PreviewSequence';
 import { DiscoveryControl, DiscoveryGroup, DiscoveryItem, DiscoverySnapshot } from '../models/SiteDiscoveryData';
 import { PublicThumbnail } from './PublicThumbnail';
 import { solidAccent, solidAccentInk } from '../models/BrowseHeader';
@@ -35,7 +36,7 @@ export struct NativeCategoryPage {
   @Prop accentColor: string = '#FF2442';
   @Prop dark: boolean = false;
   @Prop bottomInset: number = 0;
-  onSelectWallpaper: (item: Wallpaper) => void = (item: Wallpaper) => {};
+  onSelectWallpaper: (item: Wallpaper, list: Wallpaper[]) => void = (item: Wallpaper, list: Wallpaper[]) => {};
   onSelectVideo: (item: DiscoveryItem) => void = (item: DiscoveryItem) => {};
   onOpenOfficial: (url: string) => void = (url: string) => {};
   onSearch: () => void = () => {};
@@ -298,11 +299,19 @@ export struct NativeCategoryPage {
     finally { this.working = false; }
   }
 
+  private orderedImageItems(): Wallpaper[] {
+    const result: Wallpaper[] = [];
+    for (const entry of this.items) {
+      if (entry.mediaKind === 'image') { result.push(toWallpaper(entry)); }
+    }
+    return result;
+  }
+
   private openItem(item: DiscoveryItem): void {
     if (this.blocked || this.working || this.batchDownloadPending || this.loading) { return; }
     if (this.snapshot.batch) { this.cardAction(item, 'select'); return; }
     if (item.mediaKind === 'video') { this.onSelectVideo(item); }
-    else if (item.mediaKind === 'image') { this.onSelectWallpaper(item); }
+    else if (item.mediaKind === 'image') { this.onSelectWallpaper(item, this.orderedImageItems()); }
     else { this.onOpenOfficial(this.snapshot.url); }
   }
 

@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { Wallpaper, AppSettings } from '../models/Wallpaper';
 import { WallpaperDataSource } from '../models/WallpaperDataSource';
+import { PreviewSequence, buildPreviewSequence, previewNeighbour } from '../models/PreviewSequence';
 import { PreferencesStore } from '../services/PreferencesStore';
 import { DownloadStore, DownloadRecord } from '../services/DownloadStore';
 import { PreviewDownload } from '../services/PreviewDownload';
@@ -9,6 +10,7 @@ import { OriginalSource, OriginalDownloadSnapshot, OriginalTicket, OriginalPrepa
   OriginalTarget, DownloadBinding } from '../services/OriginalSource';
 import { DownloadManager } from './DownloadManager';
 import { HdImagePreview } from './HdImagePreview';
+import { ImmersivePreviewPager } from './ImmersivePreviewPager';
 import { AccountAvatar } from './AccountAvatar';
 import { CatalogSession } from '../models/CatalogSession';
 import { NativeCategoryPage } from './NativeCategoryPage';
@@ -21,7 +23,7 @@ import { PublicThumbnail } from './PublicThumbnail';
 import { NavigationShellOptions, NavigationShellContext, NavigationLayout } from '../models/NavigationShellOptions';
 import { AccountProfile } from '../models/AccountProfile';
 import { SiteAccount } from '../services/SiteAccount';
-import { BrowseHeaderScroll, solidAccent, solidAccentInk } from '../models/BrowseHeader';
+import { BrowseHeaderScroll, solidAccent, solidAccentInk, waterfallColumnsTemplate, preferredCardWidth } from '../models/BrowseHeader';
 
 class CatalogPayload {
   items: Wallpaper[] = [];
@@ -83,6 +85,9 @@ export struct Home {
   @State private selectedVideoPageUrl: string = '';
   @State private detailOpen: boolean = false;
   @State private selected: Wallpaper = new Wallpaper();
+  @State private previewSequence: PreviewSequence = new PreviewSequence();
+  private previewGeneration: number = 0;
+  private previewController: SwiperController = new SwiperController();
   @State private portalOpen: boolean = false;
   @State private portalUrl: string = 'https://qishuibizhi.com/';
   @State private previewBusy: boolean = false;
@@ -164,6 +169,7 @@ export struct Home {
     this.originalSource.cancel();
     this.catalogGeneration++;
     clearTimeout(this.timer);
+    this.clearBalanceSnapshot();
   }
   private async restore(): Promise<void> {
     this.settings = await PreferencesStore.loadSettings(this.context());
@@ -190,6 +196,7 @@ export struct Home {
     const snapshot = new AppSettings();
     snapshot.accentColor = this.settings.accentColor;
     snapshot.themeMode = this.settings.themeMode;
+    // Kept only so an already stored value round-trips; layout no longer reads it.
     snapshot.gridColumns = this.settings.gridColumns;
     snapshot.adaptiveGrid = this.settings.adaptiveGrid;
     snapshot.compactMode = this.settings.compactMode;
@@ -262,10 +269,45 @@ export struct Home {
   private onForegroundChanged(): void {
     if (this.alive) { this.refreshAccount(false, false); }
   }
+  @State private balanceSnapshotAt: number = 0;
+  private balanceExpiryTimer: number = -1;
+  private clearBalanceSnapshot(): void {
+    if (this.balanceExpiryTimer !== -1) { clearTimeout(this.balanceExpiryTimer); this.balanceExpiryTimer = -1; }
+    this.balanceSnapshotAt = 0;
+  }
+  private armBalanceExpiry(delay: number): void {
+    if (this.balanceExpiryTimer !== -1) { clearTimeout(this.balanceExpiryTimer); this.balanceExpiryTimer = -1; }
+    this.balanceExpiryTimer = setTimeout(() => {
+      this.balanceExpiryTimer = -1;
+      this.balanceSnapshotAt = 0;
+    }, delay);
+  }
   private receiveAccount(profile: AccountProfile): void {
     if (!this.alive) { return; }
+    const now = Date.now();
+    const hasBalance = profile.balancesKnown && (profile.imageRemaining >= 0 || profile.videoRemaining >= 0);
+    const sameVerifiedIdentity = this.account.status !== 'unknown' &&
+      this.account.identityKey.length > 0 && profile.identityKey.length > 0 &&
+      profile.identityKey === this.account.identityKey;
+    if (this.balanceExpiryTimer !== -1) { clearTimeout(this.balanceExpiryTimer); this.balanceExpiryTimer = -1; }
+    if (profile.status !== 'signedIn') {
+      this.balanceSnapshotAt = 0;
+    } else if (hasBalance) {
+      this.balanceSnapshotAt = now;
+      this.armBalanceExpiry(120000);
+    } else if (!profile.dialogObserved && sameVerifiedIdentity &&
+      this.balanceSnapshotAt > 0 && now - this.balanceSnapshotAt <= 120000) {
+      // No stable header name or avatar is identity evidence. Preserve the last
+      // dialog-confirmed balance only while both sides expose the same verified
+      // identity path and the original confirmation is still inside its deadline.
+      profile.imageRemaining = this.account.imageRemaining;
+      profile.videoRemaining = this.account.videoRemaining;
+      profile.balancesKnown = this.account.balancesKnown;
+      this.armBalanceExpiry(120000 - (now - this.balanceSnapshotAt));
+    } else {
+      this.balanceSnapshotAt = 0;
+    }
     this.accountUncertain = profile.status === 'unknown';
-    if (this.accountUncertain && this.account.status === 'signedIn') { return; }
     if (profile.avatar !== this.account.avatar) { this.accountAvatarFailed = false; }
     this.account = profile;
   }
@@ -295,6 +337,30 @@ export struct Home {
     } else {
       this.openPortal(SiteAccount.LOGIN_URL);
     }
+  }
+  // Only a value confirmed by the public 个人信息 dialog of the current,
+  // verified account session is shown. Unknown, guest, switched-account and
+  // missing-field states stay neutral; nothing is derived or remembered.
+  private remainingImages(): number {
+    if (this.account.status !== 'signedIn' || this.accountUncertain ||
+      this.balanceSnapshotAt <= 0 || Date.now() - this.balanceSnapshotAt > 120000) { return -1; }
+    const value = this.account.imageRemaining;
+    return Number.isInteger(value) && value >= 0 ? value : -1;
+  }
+  private remainingVideos(): number {
+    if (this.account.status !== 'signedIn' || this.accountUncertain ||
+      this.balanceSnapshotAt <= 0 || Date.now() - this.balanceSnapshotAt > 120000) { return -1; }
+    const value = this.account.videoRemaining;
+    return Number.isInteger(value) && value >= 0 ? value : -1;
+  }
+  private balanceLabel(kind: string, value: number): string {
+    if (value >= 0) { return `${kind}余额 ${value}`; }
+    return this.account.status === 'signedIn' ? `${kind}余额以官网为准` : `前往官网查看${kind}余额`;
+  }
+  private balanceAccessibility(kind: string, value: number): string {
+    if (value >= 0) { return `${kind}余额：${value}，来自官网个人信息`; }
+    return this.account.status === 'signedIn' ?
+      `${kind}余额未确认，以官网个人信息为准` : `${kind}余额未知，前往官网登录查看`;
   }
   private openPortal(url: string): void {
     if (this.originalBusy) { this.toast('原图正在处理中，请稍候'); return; }
@@ -329,18 +395,76 @@ export struct Home {
   // Opening a detail arms one read-only preflight bound to this exact item and
   // page generation. The native preview renders from local state immediately;
   // the preflight result is only a prepared hint and never submits authorization.
-  private openDetail(item: Wallpaper): void {
-    this.selected = item;
+  private openDetail(item: Wallpaper, snapshot: Wallpaper[] = [], source: string = 'discover'): void {
+    // Freeze the ordered list the visitor sees at this moment. It is captured by
+    // value, so later feed refreshes never reorder or drop the swiped entries.
+    const built = buildPreviewSequence(snapshot, item, source);
+    this.previewGeneration++;
+    const sequence = new PreviewSequence();
+    sequence.items = built.items;
+    sequence.index = built.index >= 0 ? built.index : 0;
+    sequence.source = source;
+    sequence.total = built.total;
+    sequence.truncated = built.truncated;
+    sequence.generation = this.previewGeneration;
+    this.previewSequence = sequence;
+    this.selected = sequence.items.length > 0 ? sequence.items[sequence.index] : item;
     this.detailOpen = true;
     this.detailTicketSeq++;
     const ticket = new OriginalTicket();
-    ticket.itemKey = OriginalTarget.key(item);
+    ticket.itemKey = OriginalTarget.key(this.selected);
     ticket.seq = this.detailTicketSeq;
     this.detailTicket = ticket;
     this.detailPreparation = new OriginalPreparation();
     this.detailPreparation.itemKey = ticket.itemKey;
     this.detailPreparation.seq = ticket.seq;
-    this.startDetailPreflight(ticket, item);
+    this.startDetailPreflight(ticket, this.selected);
+  }
+  private currentDetailItem(): Wallpaper {
+    const items = this.previewSequence.items;
+    if (items.length === 0) { return this.selected; }
+    const index = Math.max(0, Math.min(this.previewSequence.index, items.length - 1));
+    return items[index];
+  }
+  // Switching pages re-binds the detail generation. While an authorized download
+  // is busy the switch is refused so the download keeps its own item.
+  private stepDetail(delta: number): void {
+    // Assisted paging is refused at the source while a save or original download
+    // is busy, so the pager cannot leave the busy item even through the buttons.
+    if (this.originalBusy || this.previewBusy) { this.toast('正在保存或下载，请稍候再切换'); return; }
+    const next = previewNeighbour(this.previewSequence.index, delta, this.previewSequence.items.length);
+    if (next < 0) { return; }
+    this.activateDetailIndex(next, true);
+  }
+  private onPagerActive(item: Wallpaper, index: number): void {
+    if (this.originalBusy || this.previewBusy) {
+      // Keep the current page pinned to the busy download/save item instead of
+      // silently switching to another image mid-operation.
+      this.previewController.changeIndex(this.previewSequence.index);
+      return;
+    }
+    if (index === this.previewSequence.index && item.id === this.selected.id &&
+      item.thumbnail === this.selected.thumbnail) { return; }
+    this.activateDetailIndex(index, false);
+  }
+  private activateDetailIndex(index: number, scroll: boolean = false): void {
+    const items = this.previewSequence.items;
+    if (index < 0 || index >= items.length) { return; }
+    const next = items[index];
+    this.previewSequence.index = index;
+    this.selected = next;
+    if (scroll) { this.previewController.changeIndex(index); }
+    // A newer detail generation invalidates any in-flight preparation, so a
+    // late result for the previous page never attaches to the current one.
+    this.detailTicketSeq++;
+    const ticket = new OriginalTicket();
+    ticket.itemKey = OriginalTarget.key(next);
+    ticket.seq = this.detailTicketSeq;
+    this.detailTicket = ticket;
+    this.detailPreparation = new OriginalPreparation();
+    this.detailPreparation.itemKey = ticket.itemKey;
+    this.detailPreparation.seq = ticket.seq;
+    this.startDetailPreflight(ticket, next);
   }
   private closeDetail(): void {
     if (!this.detailOpen) { return; }
@@ -379,7 +503,8 @@ export struct Home {
       }
       if (!prepared.done || !this.alive || !this.detailOpen) { return; }
       const current = this.detailTicket;
-      if (current.seq !== ticket.seq || current.itemKey !== ticket.itemKey || this.selected.id !== item.id) { return; }
+      if (current.seq !== ticket.seq || current.itemKey !== ticket.itemKey ||
+        OriginalTarget.key(this.selected) !== ticket.itemKey || this.selected.id !== item.id) { return; }
       this.detailPreparation = prepared;
       if (this.originalBusy) { return; }
       if (prepared.reason === 'invalid') {
@@ -411,7 +536,7 @@ export struct Home {
   }
   private async openOriginal(): Promise<void> {
     if (this.originalBusy) { return; }
-    const item = this.selected;
+    const item = this.currentDetailItem();
     this.originalBusy = true;
     this.originalNeedsAction = false;
     this.originalSavedPath = '';
@@ -816,13 +941,13 @@ export struct Home {
     options.keyboardShown = this.keyboardShown;
   }
   private columns(): string {
-    const available = Math.max(1, this.viewportWidth - this.safeLeft - this.safeRight - 32);
-    const preferredWidth = this.category === '电脑壁纸' && this.tab === 0 ? 216 :
-      (this.category === '头像' && this.tab === 0 ? 128 : 156);
-    const automatic = Math.max(1, Math.min(8, Math.floor((available + 10) / (preferredWidth + 10))));
-    const manualLimit = Math.max(1, Math.floor((available + 10) / 110));
-    const count = this.settings.adaptiveGrid ? automatic : Math.min(this.settings.gridColumns, manualLimit);
-    return '1fr '.repeat(count).trim();
+    // Always layout-driven: the count follows the usable width and each card's
+    // minimum width, so the same page adapts at 390vp and 600vp. No stored
+    // gridColumns/manual count is read here any more.
+    return waterfallColumnsTemplate(this.usableWidth(), preferredCardWidth(this.category, this.tab));
+  }
+  private usableWidth(): number {
+    return Math.max(1, this.viewportWidth - this.safeLeft - this.safeRight - 32);
   }
   private scrollBottomInset(): number {
     return this.keyboardShown ? 12 : NavigationLayout.scrollInset(this.safeBottom);
@@ -915,7 +1040,7 @@ export struct Home {
         Stack({ alignContent: Alignment.BottomStart }) {
           PublicThumbnail({ url: item.thumbnail, fit: ImageFit.Cover, decodeWidth: 640, decodeHeight: 960,
             placeholderColor: this.line(), labelColor: this.secondary(),
-            onOpen: () => { this.openDetail(item); } })
+            onOpen: () => { this.openDetail(item, this.visibleItems(), this.isFavorites() ? 'favorites' : (this.searchTerm ? 'search' : 'discover')); } })
             .width('100%').height('100%')
             .borderRadius(22).clip(true).accessibilityText(`${item.title}，查看壁纸详情`)
           this.ResolutionBadge(item)
@@ -935,13 +1060,13 @@ export struct Home {
           Text(item.category || '汽水精选')
             .fontSize(11).fontColor(this.secondary()).width('100%')
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 4, right: 4, bottom: 4 })
-          .onClick(() => { this.openDetail(item); })
+          .onClick(() => { this.openDetail(item, this.visibleItems(), this.isFavorites() ? 'favorites' : (this.searchTerm ? 'search' : 'discover')); })
       }
     }.alignItems(HorizontalAlign.Start)
   }
   @Builder
-  private CollectionHeader() {
-    Column({ space: 10 }) {
+private CollectionHeader() {
+    Column({ space: this.isFavorites() || this.discoveryExpanded ? 10 : 0 }) {
       Row({ space: 10 }) {
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(18).fontColor([this.secondary()])
@@ -971,11 +1096,18 @@ export struct Home {
             .fontWeight((!this.isFavorites() ? (this.searchTerm ? '' : this.category) : this.localFavoritesFilter) === label ? FontWeight.Bold : FontWeight.Normal)
             .backgroundColor((!this.isFavorites() ? (this.searchTerm ? '' : this.category) : this.localFavoritesFilter) === label ? solidAccent(this.settings.accentColor) : this.surface())
             .fontColor((!this.isFavorites() ? (this.searchTerm ? '' : this.category) : this.localFavoritesFilter) === label ? solidAccentInk(this.settings.accentColor) : this.secondary())
+            .accessibilityText((this.isFavorites() ? '收藏筛选' : '壁纸频道') + label +
+              ((!this.isFavorites() ? (this.searchTerm ? '' : this.category) : this.localFavoritesFilter) === label ? '，已选中' : ''))
             .onClick(() => { if (!this.isFavorites()) { this.chooseCategory(label); } else { this.localFavoritesFilter = label; } })
         })
         Text(`${this.visibleItems().length} 张`).fontSize(12).fontColor(this.secondary())
-      }.width('100%').height(40)
-    }.width('100%').height(96)
+      }.width('100%').height(this.isFavorites() || this.discoveryExpanded ? 40 : 0).clip(true)
+        .enabled(this.isFavorites() || this.discoveryExpanded)
+        .hitTestBehavior(this.isFavorites() || this.discoveryExpanded ? HitTestMode.Default : HitTestMode.None)
+        .accessibilityLevel(this.isFavorites() || this.discoveryExpanded ? 'auto' : 'no-hide-descendants')
+        .animation({ duration: 220, curve: Curve.FastOutSlowIn })
+    }.width('100%').height(this.isFavorites() || this.discoveryExpanded ? 96 : 46).clip(true)
+      .animation({ duration: 220, curve: Curve.FastOutSlowIn })
   }
 
   @Builder
@@ -987,28 +1119,10 @@ export struct Home {
           Text('本地收藏').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.foreground())
           Blank()
           Text(`${this.favorites.length} 张 · 保存在本机`).fontSize(12).fontColor(this.secondary())
-        }.width('100%').padding({ top: 6 })
+}.width('100%').padding({ top: 6 })
         this.CollectionHeader()
       } else {
-        // Share one animated slot so the collapsed controls take no space in the expanded layout.
-        Stack({ alignContent: Alignment.TopStart }) {
-          Column() {
-            this.CollectionHeader()
-          }.width('100%').opacity(this.discoveryExpanded ? 1 : 0)
-            .enabled(this.discoveryExpanded).hitTestBehavior(this.discoveryExpanded ? HitTestMode.Default : HitTestMode.None)
-            .accessibilityLevel(this.discoveryExpanded ? 'auto' : 'no-hide-descendants')
-          Row({ space: 8 }) {
-            Text(this.searchTerm ? '全站搜索' : this.category).fontSize(16).fontWeight(FontWeight.Bold)
-              .fontColor(this.foreground()).layoutWeight(1).maxLines(1)
-            Text(`${this.visibleItems().length} 张`).fontSize(12).fontColor(this.secondary())
-            Button('展开筛选').height(44).fontSize(13)
-              .backgroundColor(this.surface()).fontColor(this.foreground())
-              .accessibilityText('展开发现筛选')
-              .onClick(() => this.setDiscoveryExpanded(true))
-          }.width('100%').height(44).opacity(this.discoveryExpanded ? 0 : 1)
-            .enabled(!this.discoveryExpanded).hitTestBehavior(this.discoveryExpanded ? HitTestMode.None : HitTestMode.Default)
-            .accessibilityLevel(this.discoveryExpanded ? 'no-hide-descendants' : 'auto')
-        }.width('100%').height(this.discoveryExpanded ? 96 : 44).clip(true)
+        this.CollectionHeader()
       }
       if (!this.isFavorites() && this.searchTerm.length > 0) {
         Row({ space: 8 }) {
@@ -1117,6 +1231,21 @@ export struct Home {
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
             SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([this.secondary()])
           }.width('100%').onClick(() => this.openAccount())
+          Row({ space: 8 }) {
+            Text(this.balanceLabel('图片', this.remainingImages())).fontSize(12)
+              .fontColor(this.remainingImages() >= 0 ? this.foreground() : this.secondary())
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              .accessibilityText(this.balanceAccessibility('图片', this.remainingImages()))
+            Text(this.balanceLabel('视频', this.remainingVideos())).fontSize(12)
+              .fontColor(this.remainingVideos() >= 0 ? this.foreground() : this.secondary())
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              .accessibilityText(this.balanceAccessibility('视频', this.remainingVideos()))
+            Button('官网查看').height(32).fontSize(12).padding({ left: 12, right: 12 })
+              .backgroundColor(this.pageBackground()).fontColor(this.settings.accentColor)
+              .accessibilityText('在官网查看图片与视频余额')
+              .onClick(() => this.openPortal(this.account.status === 'signedIn' ?
+                (this.account.profileUrl || 'https://qishuibizhi.com/') : SiteAccount.LOGIN_URL))
+          }.width('100%').padding({ top: 2, bottom: 2 })
           Row({ space: 10 }) {
             Button(this.account.status === 'signedIn' ? '管理账号' : '官网登录').height(42).layoutWeight(1)
               .fontColor(solidAccentInk(this.settings.accentColor)).backgroundColor(solidAccent(this.settings.accentColor))
@@ -1180,27 +1309,12 @@ export struct Home {
               .onClick(() => this.applyColor(this.colorInput))
           }
         }.padding(18).backgroundColor(this.surface()).borderRadius(22)
-        this.SettingsHeading('浏览偏好')
+this.SettingsHeading('浏览偏好')
         Column({ space: 18 }) {
-          Column({ space: 12 }) {
-            Text('每行壁纸').fontSize(16).fontColor(this.foreground()).width('100%')
-            Row({ space: 8 }) {
-              ForEach([0, 1, 2, 3], (count: number) => {
-                Button(count === 0 ? '自适应' : `${count} 列`).layoutWeight(1).height(40).fontSize(13)
-                  .padding({ left: 4, right: 4 })
-                  .backgroundColor((this.settings.adaptiveGrid ? count === 0 : count === this.settings.gridColumns) ?
-                    solidAccent(this.settings.accentColor) : this.pageBackground())
-                  .fontColor((this.settings.adaptiveGrid ? count === 0 : count === this.settings.gridColumns) ?
-                    solidAccentInk(this.settings.accentColor) : this.foreground())
-                  .onClick(() => {
-                    this.settings.adaptiveGrid = count === 0;
-                    if (count > 0) { this.settings.gridColumns = count; }
-                    this.persistSettings();
-                  })
-              })
-            }.width('100%')
-            Text('根据窗口宽度和壁纸类型自动排列，适配横屏与分屏。')
-              .fontSize(12).fontColor(this.secondary()).width('100%')
+          Column({ space: 6 }) {
+            Text('自适应瀑布流').fontSize(16).fontColor(this.foreground()).width('100%')
+            Text('根据窗口宽度和卡片最小宽度自动排列，适配横屏、分屏与折叠屏；不再提供手动列数。')
+              .fontSize(12).fontColor(this.secondary()).width('100%').lineHeight(19)
           }
           Divider().color(this.line())
           Row() {
@@ -1219,67 +1333,111 @@ export struct Home {
         this.ServiceRow('意见反馈', '告诉我们你的想法', 'https://qishuibizhi.com/feedback')
         Text('本地收藏与外观设置保存在本机。账号、原图权限及云端数据由汽水网站提供。')
           .fontSize(12).fontColor(this.secondary()).lineHeight(20).width('100%').padding({ top: 16, bottom: 12 })
-        Text('汽水壁纸 · 2.3.6').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
+        Text('汽水壁纸 · 2.3.11').fontSize(12).fontColor(this.secondary()).width('100%').padding({ bottom: 20 })
       }.padding({ left: 20, right: 20, bottom: this.scrollBottomInset() }).width('100%')
     }.scrollBar(BarState.Off).width('100%').height('100%')
   }
   @Builder
-  private DetailPage() {
-    Column({ space: 14 }) {
-      Row({ space: 12 }) {
-        this.IconButton(() => $r('sys.symbol.arrow_left'), '返回壁纸列表', () => { this.closeDetail(); })
-        Text('壁纸详情').fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.foreground()).layoutWeight(1)
-        Button(this.favorite(this.selected) ? '已收藏' : '收藏').height(44).fontSize(13)
-          .backgroundColor(this.surface()).fontColor(this.favorite(this.selected) ? this.settings.accentColor : this.foreground())
-          .enabled(!this.favoriteBusy).onClick(() => this.toggleFavorite(this.selected))
-      }.padding({ top: 8 }).width('100%')
-      Stack({ alignContent: Alignment.BottomStart }) {
-        PublicThumbnail({ url: this.selected.thumbnail, fit: ImageFit.Contain, decodeWidth: 1024, decodeHeight: 1024,
-          placeholderColor: this.surface(), labelColor: this.secondary() }).width('100%').height('100%')
-        this.ResolutionBadge(this.selected)
-      }.width('100%').layoutWeight(1).borderRadius(28).clip(true)
-      Column({ space: 14 }) {
-        Column({ space: 8 }) {
-          Text(this.selected.title || '未命名壁纸').fontSize(22).fontWeight(FontWeight.Bold)
-            .fontColor(this.foreground()).maxLines(2).width('100%')
-          Text(this.selected.category || '汽水壁纸')
-            .fontSize(12).fontColor(this.secondary())
-        }.alignItems(HorizontalAlign.Start).width('100%')
+  private DetailRailIcon(icon: Resource, label: string, enabled: boolean, color: string, action: () => void) {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph(icon).fontSize(22).fontColor([color])
+    }.width(44).height(44).backgroundColor(Color.Transparent).enabled(enabled)
+      .accessibilityText(label).onClick(action)
+  }
+  @Builder
+  private DetailOverlay() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      ImmersivePreviewPager({ sequence: this.previewSequence, dark: true, safeTop: this.safeTop,
+        safeBottom: this.safeBottom, controller: this.previewController,
+        busy: this.originalBusy || this.previewBusy,
+        onActiveChange: (item: Wallpaper, index: number) => this.onPagerActive(item, index) })
+        .width('100%').height('100%')
+        .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT],
+          [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
+      Column()
+        .width('100%').height('100%')
+        .linearGradient({ angle: 180, colors: [['#A6000000', 0], ['#00000000', 0.22], ['#00000000', 0.7], ['#99000000', 1]] })
+        .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+      Column() {
+        Row({ space: 8 }) {
+          this.IconButton(() => $r('sys.symbol.arrow_left'), '返回壁纸列表', () => { this.closeDetail(); })
+          if (this.previewSequence.items.length > 1) {
+            Text(`${this.previewSequence.index + 1} / ${this.previewSequence.items.length}`)
+              .fontSize(13).fontWeight(FontWeight.Medium).fontColor('#FFFFFF')
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 }).backgroundColor('#40000000').borderRadius(14)
+              .hitTestBehavior(HitTestMode.None).accessibilityText(`第 ${this.previewSequence.index + 1} 张，共 ${this.previewSequence.items.length} 张`)
+          }
+          Blank()
+        }.width('100%').height(44).alignItems(VerticalAlign.Center)
+        Blank()
+      }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
+        .padding({ left: 12 + this.safeLeft, right: 12 + this.safeRight, top: this.safeTop + 8 })
+        .hitTestBehavior(HitTestMode.Transparent)
+      Column() {
+        Blank()
         Row({ space: 10 }) {
-          Button(this.previewBusy ? '保存中…' : '保存预览').height(48).layoutWeight(1).fontSize(14)
-            .backgroundColor(this.pageBackground()).fontColor(this.foreground()).enabled(!this.previewBusy)
-            .onClick(() => this.savePreview())
-          Button(this.originalBusy ? '下载中…' : '下载原图').height(48).layoutWeight(1).fontSize(14)
-            .backgroundColor(this.settings.accentColor).fontColor(this.accentInk()).enabled(!this.originalBusy)
-            .onClick(() => this.openOriginal())
-        }.width('100%')
-        if (this.originalBusy && this.originalItemId === this.selected.id) {
-          Row({ space: 8 }) {
-            LoadingProgress().width(16).height(16).color(this.settings.accentColor)
-            Text(this.originalStatus).fontSize(12).fontColor(this.secondary()).layoutWeight(1)
-          }.width('100%')
-        } else {
-          Text(this.originalItemId === this.selected.id && this.originalStatus.length > 0 ? this.originalStatus :
-            '收藏保存在本机；下载后可在“下载”中离线查看或导出。')
-            .fontSize(11).fontColor(this.secondary()).lineHeight(18).width('100%')
-        }
-        if (!this.originalBusy && this.originalItemId === this.selected.id) {
-          if (this.originalSavedPath.length > 0) {
-            Button('高清预览原图').width('100%').height(40).fontSize(13)
-              .fontColor(this.settings.accentColor).backgroundColor(this.pageBackground())
-              .onClick(() => this.previewOriginal())
-          }
-          if (this.originalNeedsAction) {
-            Button('打开官网处理').width('100%').height(40).fontSize(13)
-              .fontColor(this.settings.accentColor).backgroundColor(this.pageBackground())
-              .onClick(() => this.openOriginalHelp())
-          }
-        }
-      }.padding(18).backgroundColor(this.surface()).borderRadius(26).width('100%')
-        .margin({ bottom: 12 })
-    }.padding({ left: 16 + this.safeLeft, right: 16 + this.safeRight, top: this.safeTop, bottom: this.safeBottom })
-      .width('100%').height('100%').backgroundColor(this.pageBackground())
-      .linearGradient({ angle: 145, colors: [[this.accentWash(), 0], [this.pageBackground(), 0.55]] })
+          Column({ space: 6 }) {
+            Text(this.selected.title || '未命名壁纸').fontSize(17).fontWeight(FontWeight.Bold)
+              .fontColor('#FFFFFF').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+            if (Number.isFinite(this.selected.width) && Number.isFinite(this.selected.height) &&
+              this.selected.width > 0 && this.selected.height > 0) {
+              Text(`${this.selected.width} × ${this.selected.height}`).fontSize(12).fontColor('#CCFFFFFF')
+            }
+            if (this.originalBusy && this.originalItemId === this.selected.id) {
+              Row({ space: 6 }) {
+                LoadingProgress().width(14).height(14).color('#FFFFFF')
+                Text(this.originalStatus || '正在处理…').fontSize(12).fontColor('#E6FFFFFF').layoutWeight(1).maxLines(2)
+              }.width('100%').padding({ top: 4 }).hitTestBehavior(HitTestMode.None)
+            } else if (this.originalItemId === this.selected.id && this.originalNeedsAction &&
+              this.originalStatus.length > 0) {
+              Text(this.originalStatus).fontSize(12).fontColor('#E6FFFFFF').width('100%').padding({ top: 4 })
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).hitTestBehavior(HitTestMode.None)
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start).layoutWeight(1)
+            .alignSelf(ItemAlign.End).hitTestBehavior(HitTestMode.None)
+          Column({ space: 10 }) {
+            this.DetailRailIcon(this.favorite(this.selected) ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'),
+              this.favorite(this.selected) ? '取消收藏' : '收藏壁纸', !this.favoriteBusy,
+              this.favorite(this.selected) ? '#E84C66' : '#FFFFFF',
+              () => this.toggleFavorite(this.selected))
+            Column({ space: 4 }) {
+              if (this.originalBusy) {
+                Column() {
+                  LoadingProgress().width(22).height(22).color('#FFFFFF')
+                }.width(44).height(44).justifyContent(FlexAlign.Center).hitTestBehavior(HitTestMode.None)
+              } else {
+                this.DetailRailIcon($r('sys.symbol.arrow_down_circle'), '下载原图', true, '#FFFFFF',
+                  () => this.openOriginal())
+              }
+              Text('原图').fontSize(11).fontColor('#FFFFFF')
+            }.alignItems(HorizontalAlign.Center).hitTestBehavior(HitTestMode.None)
+            Column({ space: 4 }) {
+              if (this.previewBusy) {
+                Column() {
+                  LoadingProgress().width(22).height(22).color('#FFFFFF')
+                }.width(44).height(44).justifyContent(FlexAlign.Center).hitTestBehavior(HitTestMode.None)
+              } else {
+                this.DetailRailIcon($r('sys.symbol.square_and_arrow_down'), '保存预览', true, '#FFFFFF',
+                  () => this.savePreview())
+              }
+              Text('预览').fontSize(11).fontColor('#FFFFFF')
+            }.alignItems(HorizontalAlign.Center).hitTestBehavior(HitTestMode.None)
+            if (this.originalItemId === this.selected.id && this.originalNeedsAction &&
+              this.originalStatus.length > 0) {
+              Button('打开官网处理').height(44).fontSize(13)
+                .backgroundColor('#33000000').fontColor('#FFFFFF')
+                .accessibilityText('打开官网处理原图').onClick(() => this.openOriginalHelp())
+            } else if (this.originalItemId === this.selected.id && this.originalSavedPath.length > 0) {
+              Button('高清预览原图').height(44).fontSize(13)
+                .backgroundColor('#33000000').fontColor('#FFFFFF')
+                .accessibilityText('高清预览已下载原图').onClick(() => this.previewOriginal())
+            }
+          }.alignItems(HorizontalAlign.Center).hitTestBehavior(HitTestMode.None)
+        }.width('100%').alignItems(VerticalAlign.Bottom)
+      }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
+        .padding({ left: 16 + this.safeLeft, right: 12 + this.safeRight, bottom: this.safeBottom + 16 })
+        .hitTestBehavior(HitTestMode.Transparent)
+    }.width('100%').height('100%').backgroundColor('#000000').hitTestBehavior(HitTestMode.None)
   }
   @Builder
   private NavigationItem(index: number, label: string, icon: Resource) {
@@ -1303,7 +1461,7 @@ export struct Home {
     else if (this.tab === 1) {
       NativeCategoryPage({ bridge: this.portalControl, scrollTopKey: this.categoryScrollTopKey, resumeKey: this.categoryResumeKey, active: this.categoryActive && !this.portalOpen, blocked: this.originalBusy || this.accountRefreshing || this.videoOpen || this.detailOpen,
         accentColor: this.settings.accentColor, dark: this.dark(), bottomInset: this.scrollBottomInset(),
-        onSelectWallpaper: (item: Wallpaper) => { this.openDetail(item); },
+        onSelectWallpaper: (item: Wallpaper, list: Wallpaper[]) => { this.openDetail(item, list, 'category'); },
         onSelectVideo: (item: DiscoveryItem) => {
           this.selectedVideoSource = item.mediaUrl || '';
           this.selectedVideoTitle = item.title;
@@ -1361,7 +1519,7 @@ export struct Home {
         .backgroundColor(this.pageBackground())
         .linearGradient({ angle: 145, colors: [[this.accentWash(), 0], [this.pageBackground(), 0.38]] })
         .visibility(this.portalOpen ? Visibility.Hidden : Visibility.Visible)
-      if (this.detailOpen && !this.portalOpen) { this.DetailPage() }
+      if (this.detailOpen && !this.portalOpen) { this.DetailOverlay() }
       if (this.videoOpen && !this.portalOpen) {
         NativeVideoPreview({ source: this.selectedVideoSource, title: this.selectedVideoTitle, poster: this.selectedVideoPoster,
           pageUrl: this.selectedVideoPageUrl,
@@ -1382,3 +1540,4 @@ export struct Home {
       .onAreaChange((_oldArea: Area, area: Area) => { this.viewportWidth = Number(area.width); })
   }
 }
+// delivery re=#d-12

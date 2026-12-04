@@ -55,13 +55,17 @@ function accountButton({ name = 'Example User', ariaLabel = `查看 ${name} 的�
   button.style = { display: visible ? 'block' : 'none', visibility: 'visible', opacity: '1' };
   return button;
 }
-function execute({ guests = [], accounts = [], mobileAccounts = [], pageOrigin = origin, fail = false } = {}) {
+function execute({ guests = [], accounts = [], mobileAccounts = [], dialogs = [], outsideControls = [], pageOrigin = origin, fail = false } = {}) {
   const document = {
     querySelectorAll: selector => {
       if (fail) throw new Error('DOM unavailable');
       if (selector === 'a.header-account.header-account-login') return guests;
       if (selector === 'a.header-account.header-account-avatar') return accounts;
       if (selector === 'button.header-account.header-account-avatar') return mobileAccounts;
+      if (/^(?:dialog|\[role=|button|\[aria-label\])/.test(selector)) {
+        return [...outsideControls, ...dialogs].flatMap(node =>
+          [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]);
+      }
       throw new Error(`Unexpected DOM selector ${selector}`);
     }
   };
@@ -109,7 +113,9 @@ test('responsive public desktop header remains usable with mobile menu closed', 
 test('mobile public header button identifies an account with a responsive hidden copy', () => {
   const account = accountButton({ visible: false });
   assert.deepEqual(plain(execute({ mobileAccounts: [account] })), {
-    status: 'signedIn', displayName: 'Example User', avatar: `${origin}/avatar.png`, profileUrl: `${origin}/`
+    status: 'signedIn', displayName: 'Example User', avatar: `${origin}/avatar.png`, profileUrl: `${origin}/`,
+    identityKey: '', sessionToken: 0, dialogObserved: false,
+    imageRemaining: -1, videoRemaining: -1, balancesKnown: false
   });
   assert.equal(execute({ mobileAccounts: [accountButton({ visible: true, name: 'Visible User' })] }).displayName, 'Visible User');
   assert.equal(execute({ mobileAccounts: [accountButton({ image: 'https://evil.example/avatar.png' })] }).avatar, '');
@@ -162,7 +168,11 @@ test('explicit visible official login anchor is guest; absent or hidden anchor s
 
 test('public user header requires visible name, matching accessible label and official link', () => {
   const account = anchor({ name: '壁纸用户', image: '/avatar.png' });
-  assert.deepEqual(plain(execute({ accounts: [account] })), { status: 'signedIn', displayName: '壁纸用户', avatar: `${origin}/avatar.png`, profileUrl: `${origin}/me` });
+  assert.deepEqual(plain(execute({ accounts: [account] })), {
+    status: 'signedIn', displayName: '壁纸用户', avatar: `${origin}/avatar.png`, profileUrl: `${origin}/me`,
+    identityKey: '', sessionToken: 0, dialogObserved: false,
+    imageRemaining: -1, videoRemaining: -1, balancesKnown: false
+  });
   for (const account of [anchor(), anchor({ name: '壁纸用户', label: '登录' }),
     anchor({ name: '壁纸用户', href: 'https://evil.example/me' }), anchor({ name: '壁纸用户', visible: false })]) {
     assert.equal(execute({ accounts: [account] }).status, 'unknown');
@@ -172,7 +182,10 @@ test('public user header requires visible name, matching accessible label and of
 
 test('profile URL follows the actual visible user link and rejects nonofficial, credentialed or non443 targets', () => {
   const href = `${origin}/profile/visible-user?tab=account`;
-  assert.equal(execute({ accounts: [anchor({ name: '用户', href })] }).profileUrl, href);
+  const profile = execute({ accounts: [anchor({ name: '用户', href })] });
+  assert.equal(profile.profileUrl, href);
+  assert.equal(profile.identityKey, '/profile/visible-user');
+  assert.equal(profile.sessionToken, 0, 'the DOM reader does not assign a portal session token');
   assert.equal(SiteAccount.normalize(JSON.stringify({ ...signed, profileUrl: `${origin}:443/profile/user` })).profileUrl,
     `${origin}:443/profile/user`);
   for (const profileUrl of ['http://qishuibizhi.com/me', 'https://evil.example/me',
@@ -252,6 +265,159 @@ test('current account header preserves exact public CDN avatar URLs and never us
     }
   }
   assert.equal(execute().avatar, '', 'no header means no account avatar');
+});
+
+function domNode(tagName, { text = '', attrs = {}, visible = true, hidden = false, style, children = [] } = {}) {
+  const node = {
+    tagName: tagName.toUpperCase(), localName: tagName, textContent: text,
+    hidden, style, children, parentElement: null, open: tagName === 'dialog' && Object.hasOwn(attrs, 'open'),
+    getClientRects: () => visible ? [{}] : [],
+    getAttribute: key => attrs[key] ?? null,
+    hasAttribute: key => Object.hasOwn(attrs, key),
+    matches(selector) {
+      return selector.split(',').some(part => {
+        const m = /^(\w+)?((?:\[[\w-]+(?:="[\w-]+")?\])*)$/.exec(part.trim());
+        if (!m || (!m[1] && !m[2])) throw new Error(`Unsupported fixture selector: ${part}`);
+        const conditions = m[2].matchAll(/\[([\w-]+)(?:="([\w-]+)")?\]/g);
+        return (!m[1] || m[1] === tagName) && [...conditions].every(([, key, value]) =>
+          Object.hasOwn(attrs, key) && (value === undefined || attrs[key] === value));
+      });
+    },
+    querySelectorAll(selector) {
+      return children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]);
+    },
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
+    closest(selector) {
+      for (let current = this; current; current = current.parentElement) if (current.matches(selector)) return current;
+      return null;
+    }
+  };
+  for (const child of children) child.parentElement = node;
+  return node;
+}
+function balanceControl(label, { tag = 'button', ...options } = {}) {
+  return domNode(tag, { attrs: { 'aria-label': label, type: 'button' }, ...options });
+}
+function infoDialog(controls, { tag = 'div', open = true, title = '个人信息', heading = {}, ...options } = {}) {
+  const attrs = tag === 'dialog' ? (open ? { open: '' } : {}) : { role: 'dialog' };
+  return domNode(tag, { attrs, children: [domNode('h2', { text: title, ...heading }), ...controls], ...options });
+}
+const image = value => balanceControl(`图片余额：${value}，查看说明`);
+const video = value => balanceControl(`视频余额：${value}，查看说明`);
+const balances = profile => [profile.imageRemaining, profile.videoRemaining];
+const observe = (...dialogs) => execute({ accounts: [anchor({ name: '壁纸用户' })], dialogs });
+
+// Public DOM contract: verified official header + visible, open 个人信息 dialog + exact button name.
+for (const tag of ['div', 'dialog']) {
+  test(`${tag === 'div' ? 'role=dialog' : 'native dialog[open]'} reports both balances including zero`, () => {
+    const profile = observe(infoDialog([image(7), domNode('span', { attrs: {
+      role: 'button', 'aria-label': '视频余额: 0, 查看说明'
+    } })], { tag }));
+    assert.deepEqual(plain(profile), {
+      status: 'signedIn', displayName: '壁纸用户', avatar: '', profileUrl: `${origin}/me`,
+      identityKey: '', sessionToken: 0, dialogObserved: true,
+      imageRemaining: 7, videoRemaining: 0, balancesKnown: true
+    });
+  });
+}
+
+test('balance controls allow full-width digits and confirm only the present fields', () => {
+  assert.deepEqual(balances(observe(infoDialog([image('７'), video('０')]))), [7, 0]);
+  assert.deepEqual(balances(observe(infoDialog([image(0), video(999999)]))), [0, 999999]);
+  assert.deepEqual(balances(observe(infoDialog([video(4)]))), [-1, 4], 'one field does not imply the other');
+  assert.deepEqual(balances(observe(infoDialog([image(7), image(7), video(2)]))), [7, 2], 'equal duplicates agree');
+});
+
+test('a conflicting visible balance invalidates only that field and does not invalidate identity', () => {
+  const profile = observe(infoDialog([image(7), image(9), video(2)]));
+  assert.equal(profile.status, 'signedIn');
+  assert.deepEqual(balances(profile), [-1, 2]);
+  assert.deepEqual(balances(observe(infoDialog([image(7), video(2), video(3)]))), [7, -1]);
+});
+
+test('hidden dialog, heading, control or ancestor cannot supply or conflict with current balances', () => {
+  for (const dialog of [
+    infoDialog([image(9), video(9)], { tag: 'dialog', open: false, visible: false }),
+    infoDialog([image(9), video(9)], { hidden: true }),
+    infoDialog([image(9), video(9)], { heading: { hidden: true } }),
+    infoDialog([image(9), video(9)], { title: '会员说明' })
+  ]) {
+    assert.deepEqual(balances(observe(dialog)), [-1, -1]);
+    assert.deepEqual(balances(observe(dialog, infoDialog([image(7), video(2)]))), [7, 2]);
+  }
+  const label = '图片余额：9，查看说明';
+  const hiddenControls = [
+    balanceControl(label, { hidden: true }), balanceControl(label, { visible: false }),
+    balanceControl(label, { attrs: { 'aria-label': label, 'aria-hidden': 'true' } }),
+    balanceControl(label, { style: { opacity: '0' } }),
+    domNode('div', { style: { display: 'none' }, children: [image(9)] })
+  ];
+  assert.deepEqual(balances(observe(infoDialog(hiddenControls))), [-1, -1]);
+  assert.deepEqual(balances(observe(infoDialog([...hiddenControls, image(7), video(2)]))), [7, 2]);
+  const dialog = infoDialog([image(9), video(9)]);
+  domNode('div', { attrs: { 'aria-hidden': 'true' }, children: [dialog] });
+  assert.deepEqual(balances(observe(dialog)), [-1, -1]);
+});
+
+test('non-button labels, generic quotas and unconfirmed numbers cannot supply either balance', () => {
+  const invalid = [
+    balanceControl('图片余额：7，查看说明', { tag: 'span' }),
+    domNode('button', { text: '图片余额：8，查看说明' }),
+    domNode('div', { text: '剩余下载次数 10 次', attrs: { 'data-download-remaining': '10' } }),
+    ...['VIP 会员', '每月免费额度 10 次', '已下载 3 次', '图片余额：0.5，查看说明',
+      '视频余额：-1，查看说明', '视频余额：1,000，查看说明', '图片余额：1000000，查看说明',
+      '图片余额：7', '图片余额：7，查看说明后领取', '图片余额：--，查看说明'].map(label => balanceControl(label))
+  ];
+  const accounts = [anchor({ name: '壁纸用户' })];
+  const outsideControls = [image(7), video(2)];
+  assert.deepEqual(balances(execute({ accounts, outsideControls, dialogs: [infoDialog(invalid)] })), [-1, -1]);
+  assert.deepEqual(balances(execute({ accounts, outsideControls, dialogs: [infoDialog([image(8), video(3)])] })), [8, 3]);
+});
+
+test('a balance dialog cannot authenticate a guest, an external page or a conflicting header', () => {
+  const dialog = infoDialog([image(7), video(2)]);
+  const account = anchor({ name: '壁纸用户' });
+  const login = anchor({ href: '/account/login', text: '登录' });
+  for (const [options, status] of [
+    [{}, 'unknown'], [{ guests: [login] }, 'guest'], [{ accounts: [account], guests: [login] }, 'unknown'],
+    [{ accounts: [anchor({ name: '用户', href: 'https://elsewhere.example/me' })] }, 'unknown'],
+    [{ accounts: [account], pageOrigin: 'https://qishuibizhi.com.example' }, 'unknown'], [{ fail: true }, 'unknown']
+  ]) {
+    const profile = execute({ dialogs: [dialog], ...options });
+    assert.equal(profile.status, status);
+    assert.deepEqual(balances(profile), [-1, -1]);
+  }
+});
+
+test('normalization requires explicit balance evidence and validates both values independently', () => {
+  const normalize = snapshot => SiteAccount.normalize(JSON.stringify(snapshot));
+  const values = { imageRemaining: 0, videoRemaining: 42, balancesKnown: true };
+  const confirmed = normalize({ ...signed, ...values, dialogObserved: true, sessionToken: 123 });
+  assert.equal(confirmed.dialogObserved, true);
+  assert.equal(confirmed.sessionToken, 0, 'a Web snapshot cannot assign a trusted portal session token');
+  const absent = observe();
+  const observedWithoutValues = observe(infoDialog([]));
+  assert.equal(absent.dialogObserved, false);
+  assert.equal(observedWithoutValues.dialogObserved, true);
+  assert.deepEqual(balances(observedWithoutValues), [-1, -1]);
+  assert.equal(observedWithoutValues.balancesKnown, false);
+  assert.deepEqual(balances(confirmed), [0, 42]);
+  assert.equal(confirmed.balancesKnown, true);
+  for (const snapshot of [
+    { ...signed, imageRemaining: 0, videoRemaining: 42 },
+    { ...signed, balancesKnown: true, imageRemaining: '0', videoRemaining: -1 }
+  ]) {
+    const unconfirmed = normalize(snapshot);
+    assert.deepEqual(balances(unconfirmed), [-1, -1]);
+    assert.equal(unconfirmed.balancesKnown, false);
+  }
+  for (const bad of [1.5, '7', null, undefined, -5, 1000000]) {
+    assert.deepEqual(balances(normalize({ ...signed, ...values, imageRemaining: bad })), [-1, 42], String(bad));
+    assert.deepEqual(balances(normalize({ ...signed, ...values, videoRemaining: bad })), [0, -1], String(bad));
+  }
+  for (const snapshot of [guest, { ...signed, status: 'unknown' }, { ...signed, origin: 'https://elsewhere.example' }]) {
+    assert.deepEqual(balances(normalize({ ...snapshot, ...values })), [-1, -1]);
+  }
 });
 
 function avatarHarness() {
@@ -347,6 +513,13 @@ function harness(results) {
   return { h, reads: () => reads };
 }
 
+function attachPortalControl(h) {
+  h.control = {};
+  h.downloadDelegate = Object.fromEntries(['onBeforeDownload', 'onDownloadUpdated', 'onDownloadFinish',
+    'onDownloadFailed'].map(name => [name, () => {}]));
+  h.aboutToAppear();
+}
+
 test('portal retries hydration, coalesces refreshes and inspects active popup', async () => {
   const { h, reads } = harness([guest, signed]);
   const task = h.refreshAccount();
@@ -377,6 +550,25 @@ test('navigation invalidates stale account responses', async () => {
   assert.deepEqual(h.events, []);
 });
 
+test('only the current account observation can publish its balance pair after navigation and logout', async () => {
+  const oldAccount = { ...signed, imageRemaining: 73, videoRemaining: 29, balancesKnown: true };
+  const newAccount = { ...signed, displayName: '另一账号', profileUrl: `${origin}/other`,
+    imageRemaining: 6, videoRemaining: -1, balancesKnown: true };
+  let release;
+  const { h } = harness([() => new Promise(resolve => { release = resolve; }), newAccount,
+    { ...guest, imageRemaining: 73, videoRemaining: 29, balancesKnown: true }]);
+  const observations = [];
+  h.onAccountChanged = profile => observations.push([profile.status, profile.displayName, ...balances(profile)]);
+  const stale = h.refreshAccount();
+  h.invalidateAccount();
+  assert.deepEqual(balances(await h.refreshAccount()), [6, -1]);
+  release(JSON.stringify(oldAccount));
+  assert.equal((await stale).status, 'unknown');
+  h.invalidateAccount();
+  assert.deepEqual(balances(await h.refreshAccount()), [-1, -1]);
+  assert.deepEqual(observations, [['signedIn', '另一账号', 6, -1], ['guest', '', -1, -1]]);
+});
+
 test('closing waits for account refresh and has bounded completion for stalled JavaScript', async () => {
   const { h } = harness([() => new Promise(() => {})]);
   const started = Date.now();
@@ -385,8 +577,44 @@ test('closing waits for account refresh and has bounded completion for stalled J
   assert.deepEqual(h.events, ['unknown', 'close']);
 });
 
-test('finish preserves popup login until main reload completes and Home dismiss still reads signed in', async () => {
+test('finish obtains a fresh balance while an old poll is pending and drops its late reply', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const oldAccount = { ...signed, imageRemaining: 73, videoRemaining: 29, balancesKnown: true, dialogObserved: true };
+  const current = { ...signed, imageRemaining: 6, videoRemaining: 0, balancesKnown: true, dialogObserved: true };
+  let releaseOld, releaseFresh;
+  const { h, reads } = harness([
+    () => new Promise(resolve => { releaseOld = resolve; }),
+    () => new Promise(resolve => { releaseFresh = resolve; })
+  ]);
+  attachPortalControl(h);
+  h.onAccountChanged = profile => h.events.push([profile.status, ...balances(profile)]);
+  let homeDismiss;
+  h.onClose = () => {
+    h.events.push('close');
+    homeDismiss = h.control.dismiss();
+  };
+  h.serviceVisible = true;
+  h.serviceVisibilityChanged();
+  t.mock.timers.tick(2000);
+  assert.equal(reads(), 1, 'the real visible-service timer starts the stale read');
+  const pendingPoll = h.control.refreshAccount();
+  const finishing = h.finish();
+  assert.equal(reads(), 2, 'finish must not coalesce with the pending observation');
+  assert.deepEqual(h.events, [], 'Home cannot navigate before the fresh reply');
+  releaseFresh(JSON.stringify(current));
+  await finishing;
+  await homeDismiss;
+  assert.deepEqual(h.events, [['signedIn', 6, 0], 'close']);
+  releaseOld(JSON.stringify(oldAccount));
+  assert.equal((await pendingPoll).status, 'unknown');
+  t.mock.timers.tick(3000);
+  assert.deepEqual(h.events, [['signedIn', 6, 0], 'close'], 'the stale reply must not publish');
+  assert.equal(reads(), 2, 'Home dismiss is a no-op when finish already performed the read; polling stays stopped');
+});
+
+test('finish preserves popup login and awaits a fresh main read; Home dismiss does not reread', async () => {
   const { h } = harness([guest]);
+  attachPortalControl(h);
   let mainLoaded = false;
   let mainReads = 0;
   let notifyRefresh;
@@ -412,7 +640,7 @@ test('finish preserves popup login until main reload completes and Home dismiss 
   h.onClose = () => {
     h.events.push('close');
     // Mirrors Home.closePortal: it awaits dismiss before changing the URL.
-    homeDismiss = h.dismiss();
+    homeDismiss = h.control.dismiss();
   };
   const finishing = h.finish();
   await refreshStarted;
@@ -426,9 +654,9 @@ test('finish preserves popup login until main reload completes and Home dismiss 
   await homeDismiss;
   assert.ok(h.events.indexOf('main-refresh') < h.events.indexOf('main-read'));
   assert.ok(h.events.indexOf('main-read') < h.events.indexOf('close'));
-  assert.ok(mainReads >= 2, 'Home dismiss must also inspect the reloaded main document');
+  assert.equal(mainReads, 1, 'Home must not reread after finish has inspected the reloaded document');
   assert.equal(h.events.includes('guest'), false);
-  assert.equal(h.events.at(-1), 'signedIn');
+  assert.deepEqual(h.events.slice(-3), ['main-read', 'signedIn', 'close']);
   assert.equal(h.closing, false);
 });
 
@@ -488,7 +716,8 @@ test('dismiss reads the active account before allowing Home to navigate away', a
   let resolveRead;
   const { h } = harness([() => new Promise(resolve => { resolveRead = resolve; })]);
   let dismissed = false;
-  const task = h.dismiss().then(() => { dismissed = true; });
+  attachPortalControl(h);
+  const task = h.control.dismiss().then(() => { dismissed = true; });
   await Promise.resolve();
   assert.equal(dismissed, false);
   resolveRead(JSON.stringify(signed));

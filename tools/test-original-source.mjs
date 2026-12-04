@@ -501,19 +501,22 @@ test('Home separates a definitive miss from a still-preparing feed without savin
   }
 });
 const homeSource=read('components/Home.ets');
+const wallpaperJS=read('models/Wallpaper.ets').replace(/\bexport\s+/g, '');
+const previewJS=read('models/PreviewSequence.ets').replace(/^import\s+.*?;\s*$/gm, '').replace(/\bexport\s+/g, '');
+const previewKit=new Function(`${stripTypeScriptTypes(`${wallpaperJS}\n${previewJS}`, {mode:'transform'})}\nreturn {Wallpaper, PreviewSequence, buildPreviewSequence, previewNeighbour};`)();
 function homeMethod(name){
  const match=new RegExp(`^  (?:private )?(?:async )?${name}\\(`,'m').exec(homeSource);assert.ok(match);
  const opening=homeSource.indexOf('{',match.index);let depth=1,end=opening+1;
  for(;depth&&end<homeSource.length;end++){if(homeSource[end]==='{')depth++;if(homeSource[end]==='}')depth--;}
  return homeSource.slice(match.index,end);
 }
-const homeJS=stripTypeScriptTypes(`class HomeHarness {${['favorite','toggleFavorite','rememberOriginal','closePortal','openOriginal','openOriginalHelp','openPortal','previewDownload','previewOriginal','openDetail','closeDetail','reusablePreparation','startDetailPreflight'].map(homeMethod).join('\n')}}`,{mode:'transform'});
+const homeJS=stripTypeScriptTypes(`class HomeHarness {${['favorite','toggleFavorite','rememberOriginal','closePortal','openOriginal','openOriginalHelp','openPortal','previewDownload','previewOriginal','openDetail','currentDetailItem','closeDetail','reusablePreparation','startDetailPreflight'].map(homeMethod).join('\n')}}`,{mode:'transform'});
 function homeHarness(store, options={}){
  const timers=options.timers||{setTimeout:(fn,ms)=>ms===1000?-1:setTimeout(fn,ms),clearTimeout};
  const originalSource = stripTypeScriptTypes(read('services/OriginalSource.ets').replace(/^import .*;\r?\n/gm, '').replace(/export (class|interface)/g, '$1'), {mode:'transform'});
  const originalTypes = new Function('SiteCatalog','SiteSearch', `${originalSource}; return {OriginalSource, OriginalTarget, OriginalTicket, OriginalPreparation, DownloadBinding};`)(SiteCatalog, SiteSearch);
- const Home=new Function('PreferencesStore','SiteCatalog','OriginalFileDownload','setTimeout','clearTimeout','OriginalSource','OriginalTarget','OriginalTicket','OriginalPreparation','DownloadBinding',`${homeJS}; return HomeHarness;`)(store,SiteCatalog,options.downloader||{save:async()=>{}},timers.setTimeout,timers.clearTimeout,originalTypes.OriginalSource,originalTypes.OriginalTarget,originalTypes.OriginalTicket,originalTypes.OriginalPreparation,originalTypes.DownloadBinding);
- const home=new Home();Object.assign(home,{favorites:[],items:[],searchResults:[],favoriteBusy:false,originalBusy:false,collecting:false,accountRefreshing:false,portalClosing:false,portalOpen:true,portalUrl:'https://qishuibizhi.com/',category:'电脑壁纸',alive:true,messages:[],detailTicket:new originalTypes.OriginalTicket(),detailTicketSeq:0,detailPreparation:new originalTypes.OriginalPreparation(),detailOpen:false,toast(message){this.messages.push(message);},context(){return {};},collect(){}});return home;
+ const Home=new Function('PreferencesStore','SiteCatalog','OriginalFileDownload','setTimeout','clearTimeout','OriginalSource','OriginalTarget','OriginalTicket','OriginalPreparation','DownloadBinding','buildPreviewSequence','PreviewSequence',`${homeJS}; return HomeHarness;`)(store,SiteCatalog,options.downloader||{save:async()=>{}},timers.setTimeout,timers.clearTimeout,originalTypes.OriginalSource,originalTypes.OriginalTarget,originalTypes.OriginalTicket,originalTypes.OriginalPreparation,originalTypes.DownloadBinding,previewKit.buildPreviewSequence,previewKit.PreviewSequence);
+ const home=new Home();Object.assign(home,{favorites:[],items:[],searchResults:[],favoriteBusy:false,originalBusy:false,collecting:false,accountRefreshing:false,portalClosing:false,portalOpen:true,portalUrl:'https://qishuibizhi.com/',category:'电脑壁纸',alive:true,messages:[],detailTicket:new originalTypes.OriginalTicket(),detailTicketSeq:0,detailPreparation:new originalTypes.OriginalPreparation(),detailOpen:false,previewSequence:new previewKit.PreviewSequence(),toast(message){this.messages.push(message);},context(){return {};},collect(){}});return home;
 }
 test('local favorite persistence failure restores previous list without success toast',async()=>{
  const home=homeHarness({saveFavorites:async()=>{throw new Error('disk full');}});const before=[{id:'old'}];home.favorites=before;
@@ -634,7 +637,7 @@ test('openDetail arms one read-only preparation bound to the item and page gener
     }
   };
   home.openDetail(item);
-  assert.equal(home.detailOpen, true); assert.equal(home.selected, item);
+  assert.equal(home.detailOpen, true); assert.equal(home.selected.id, item.id);
   assert.equal(home.detailTicketSeq, 1);
   await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
   assert.equal(calls.length, 1); assert.equal(calls[0].itemId, 'prep'); assert.equal(calls[0].seq, 1);

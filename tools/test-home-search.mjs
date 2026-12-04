@@ -6,7 +6,7 @@ import { test } from 'node:test';
 
 const source = readFileSync(new URL('../entry/src/main/ets/components/Home.ets', import.meta.url), 'utf8');
 function method(name) {
-  const match = new RegExp(`^  (?:private )?(?:async )?${name}\\(`, 'm').exec(source);
+  const match = new RegExp(`^[ \\t]*(?:private )?(?:async )?${name}\\(`, 'm').exec(source);
   assert.ok(match, `Actual Home method ${name} exists`);
   const opening = source.indexOf('{', match.index);
   let end = opening + 1, depth = 1;
@@ -18,8 +18,9 @@ function method(name) {
   return source.slice(match.index, end);
 }
 const methods = ['catalogUrl', 'isCatalogRoute', 'handleNavTap', 'setDiscoveryExpanded', 'observeDiscoveryScroll', 'queueCollect', 'evaluateCatalog', 'navigateCatalog', 'onServiceLoaded',
-  'resetCatalog', 'submitSearch', 'clearSearch', 'chooseCategory', 'collect', 'refreshCatalog',
-  'loadMore', 'isFavorites', 'catalogKey', 'discoveryItems', 'favoriteItems', 'resumeDataset', 'visibleItems', 'selectTab', 'onBackPress', 'closePortal', 'openOriginal', 'openDetail', 'closeDetail', 'reusablePreparation', 'startDetailPreflight', 'rememberOriginal', 'favorite', 'updateVisibleData', 'updateFavoritesData', 'refreshAccount', 'receiveAccount', 'onForegroundChanged', 'previewDownload'];
+  'columns', 'usableWidth', 'catalogScroller', 'remainingImages', 'remainingVideos', 'balanceLabel', 'balanceAccessibility', 'openAccount',
+  'resetCatalog', 'submitSearch', 'clearSearch', 'chooseCategory', 'collect', 'refreshCatalog', 'currentDetailItem',
+  'loadMore', 'isFavorites', 'catalogKey', 'discoveryItems', 'favoriteItems', 'resumeDataset', 'visibleItems', 'selectTab', 'onBackPress', 'closePortal', 'openOriginal', 'openDetail', 'closeDetail', 'reusablePreparation', 'startDetailPreflight', 'rememberOriginal', 'favorite', 'updateVisibleData', 'updateFavoritesData', 'refreshAccount', 'receiveAccount', 'clearBalanceSnapshot', 'armBalanceExpiry', 'onForegroundChanged', 'previewDownload'];
 const sessionSource = readFileSync(new URL('../entry/src/main/ets/models/CatalogSession.ets', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replace(/export class/g, 'class');
 const CatalogSession = new Function(`${stripTypeScriptTypes(`class Wallpaper {} ${sessionSource}`, {mode:'transform'})}; return CatalogSession;`)();
 const browseSource = readFileSync(new URL('../entry/src/main/ets/models/BrowseHeader.ets', import.meta.url), 'utf8').replace(/export /g, '');
@@ -28,6 +29,7 @@ const originalSource = stripTypeScriptTypes(readFileSync(new URL('../entry/src/m
 const originalTypes = new Function('SiteCatalog', 'SiteSearch', `${originalSource}; return {OriginalSource, OriginalTarget, OriginalTicket, OriginalPreparation, DownloadBinding, OriginalDownloadSnapshot};`)({}, {});
 const js = stripTypeScriptTypes(`${browseSource}\nclass HomeHarness {
   discoveryScroll = new BrowseHeaderScroll(); discoveryExpanded = true;
+  catalogScrollers = new Map();
   getUIContext() { return { animateTo: (_options, update) => update() }; }
   ${methods.map(method).join('\n')} }`, { mode: 'transform' });
 // Service scripts have their own DOM tests. Here a bridge labels script requests and supplies page responses.
@@ -58,18 +60,28 @@ function harness(options = {}) {
   const clearTimer = id => { cleared.push(id); timers.delete(id); };
   const store = { saveCachedWallpapers: async (_context, items) => { cached.push(items.map(item => ({ ...item }))); },
     saveFavorites: async () => {} };
-const Home = new Function('SiteSearch', 'SiteCatalog', 'PreferencesStore', 'OriginalFileDownload', 'setTimeout', 'clearTimeout', 'Date', 'Edge', 'ScrollSource', 'Curve', 'OriginalSource', 'OriginalTarget', 'OriginalTicket', 'OriginalPreparation', 'DownloadBinding', `${js}; return HomeHarness;`)(
+  class Scroller {
+    offset = 0;
+    currentOffset() { return { yOffset: this.offset }; }
+    scrollEdge(edge) { assert.equal(edge, 'top'); this.offset = 0; }
+  }
+  const Home = new Function('SiteSearch', 'SiteCatalog', 'PreferencesStore', 'OriginalFileDownload', 'setTimeout', 'clearTimeout', 'Date', 'Edge', 'ScrollSource', 'Curve', 'OriginalSource', 'OriginalTarget', 'OriginalTicket', 'OriginalPreparation', 'DownloadBinding', 'Scroller', `${js}; return HomeHarness;`)(
     SiteSearch, SiteCatalog, store, options.downloader || { save: async () => {} }, setTimer, clearTimer, { now: () => now }, { Top: 'top' }, { DRAG: 0, FLING: 1, OTHER_USER_INPUT: 3 }, { EaseOut: 0 },
-    originalTypes.OriginalSource, originalTypes.OriginalTarget, originalTypes.OriginalTicket, originalTypes.OriginalPreparation, originalTypes.DownloadBinding);
+    originalTypes.OriginalSource, originalTypes.OriginalTarget, originalTypes.OriginalTicket, originalTypes.OriginalPreparation, originalTypes.DownloadBinding, Scroller);
   const home = new Home();
   Object.assign(home, {
     alive: true, serviceAttached: true, portalOpen: false, originalBusy: false, portalClosing: false,
     collecting: false, accountRefreshing: false, favoriteBusy: false, catalogGeneration: 0, searchEmptySince: 0, searchTerm: '', keyword: '', searchResults: [],
     catalogSession: new CatalogSession(), categoryResumeKey: 0, favoritesOpen: false, localFavoritesKeyword: '', localFavoritesFilter: '全部', tab: 0, category: '手机壁纸', filter: '全部', items: [], favorites: [],
     catalogLoading: true, catalogError: false, hasMore: true, timer: -1,
+    viewportWidth: 390, safeLeft: 0, safeRight: 0,
+    settings: { accentColor: '#FF2442', themeMode: 'system', gridColumns: 2, adaptiveGrid: true, compactMode: false },
+    account: { status: 'guest', identityKey: '', imageRemaining: -1, videoRemaining: -1, balancesKnown: false },
+    balanceSnapshotAt: 0, balanceExpiryTimer: -1,
     portalUrl: 'https://qishuibizhi.com/', stopped: 0, messages: [],
     detailTicket: new originalTypes.OriginalTicket(), detailTicketSeq: 0,
     detailPreparation: new originalTypes.OriginalPreparation(), detailOpen: false,
+    previewSequence: { items: [], index: 0 },
     searchController: { stopEditing() { home.stopped++; } },
     syncNavigationOptions() {},
     toast(message) { this.messages.push(message); }, context() { return {}; }, reloadDownloads() {},
@@ -168,24 +180,33 @@ test('refresh immediately signals progress and retains the query while schedulin
 });
 
 test('search controls expose busy feedback, refresh progress, IME text and compact setting labels', () => {
-  const page = source.slice(source.indexOf('  private CollectionHeader()'), source.indexOf('  private CollectionFooter()'));
-  assert.deepEqual([...page.matchAll(/\.enabled\(([^)]*)\)/g)].map(match => match[1]),
-    ['this.discoveryExpanded', '!this.discoveryExpanded'],
-    'Only the inactive header layer is disabled, not individual actions for busy feedback');
-  assert.match(page, /onSubmit\(\(_enterKey: EnterKeyType, event\?: SubmitEvent\) => this\.submitSearch\(event\?\.text\)\)/);
-  assert.match(page, /this\.CatalogRefreshButton\(\)/);
-  const refresh = source.slice(source.indexOf('  private CatalogRefreshButton()'), source.indexOf('  private EmptyState('));
+  const header = method('CollectionHeader');
+  const searchEnd = header.indexOf('Row({ space: 8 })');
+  assert.ok(searchEnd > 0, 'the search row precedes the channel row');
+  const search = header.slice(0, searchEnd);
+  assert.doesNotMatch(search, /\.enabled\(|\.visibility\(|\.opacity\(/,
+    'the search row stays interactive when the channels collapse and when busy');
+  assert.match(search, /onSubmit\(\(_enterKey: EnterKeyType, event\?: SubmitEvent\) => this\.submitSearch\(event\?\.text\)\)/);
+  assert.match(search, /this\.CatalogRefreshButton\(\)/);
+  const refresh = method('CatalogRefreshButton');
+  assert.doesNotMatch(refresh, /\.enabled\(/);
+  const { home } = harness();
+  home.originalBusy = true;
+  home.submitSearch('新查询');
+  assert.equal(home.messages.at(-1), '原图或网站正在处理中，请稍候');
+  assert.equal(home.searchTerm, '');
   assert.match(refresh, /if \(this\.catalogLoading\)[\s\S]*LoadingProgress\(\)/);
   assert.match(refresh, /hitTestBehavior\(HitTestMode\.None\)/);
   assert.match(refresh, /onClick\(\(\) => this\.refreshCatalog\(\)\)/);
-  assert.match(source, /Button\(count === 0 \? '自适应'[\s\S]*?fontSize\(13\)\s*\.padding\(\{ left: 4, right: 4 \}\)/);
+  assert.match(source, /Text\('自适应瀑布流'\)[\s\S]*?不再提供手动列数/);
+  assert.doesNotMatch(source, /'自适应'[\s\S]{0,200}?列`|每行壁纸/);
   assert.match(source, /Button\(mode === 'system' \? '跟随系统'[\s\S]*?fontSize\(13\)\.padding\(\{ left: 4, right: 4 \}\)/);
 });
 
-test('expanded discovery matches the v2.3.1 row geometry and keeps the reopen control in the collapsed layer', () => {
+test('only the channel row collapses; search stays visible with no reopen button', () => {
   const header = method('CollectionHeader');
   const page = method('CollectionPage');
-  assert.match(header, /Column\(\{ space: 10 \}\) \{\s*Row\(\{ space: 10 \}\) \{\s*Row\(\{ space: 4 \}\)/);
+  assert.match(header, /Column\(\{ space: this\.isFavorites\(\) \|\| this\.discoveryExpanded \? 10 : 0 \}\) \{\s*Row\(\{ space: 10 \}\) \{\s*Row\(\{ space: 4 \}\)/);
   assert.match(header, /\.height\(46\)\.fontSize\(14\)/);
   assert.match(header, /\.padding\(\{ left: 16, right: 4 \}\)\.backgroundColor\(this\.surface\(\)\)\.borderRadius\(23\)/);
   assert.match(header, /Button\('搜索'\)\.height\(44\)\.fontSize\(14\)\.padding\(\{ left: 16, right: 16 \}\)[\s\S]*?this\.CatalogRefreshButton\(\)/);
@@ -193,9 +214,13 @@ test('expanded discovery matches the v2.3.1 row geometry and keeps the reopen co
   assert.match(header, /Row\(\{ space: 8 \}\) \{\s*ForEach\(!this\.isFavorites\(\) \? \['手机壁纸', '电脑壁纸', '头像'\][\s\S]*?Button\(label\)\.height\(40\)\.fontSize\(14\)\.layoutWeight\(1\)[\s\S]*?\n        \}\)\s*Text\(`\$\{this\.visibleItems\(\)\.length\} 张`\)\.fontSize\(12\)/);
   assert.match(page, /Column\(\{ space: 10 \}\)/);
   assert.match(page, /\.padding\(\{ top: 12, left: 16, right: 16 \}\)/);
-  assert.match(page, /Stack\(\{ alignContent: Alignment\.TopStart \}\) \{\s*Column\(\) \{\s*this\.CollectionHeader\(\)\s*\}\.width\('100%'\)\.opacity\(this\.discoveryExpanded \? 1 : 0\)/);
-  assert.doesNotMatch(page, /收起筛选/);
-  assert.match(page, /Button\('展开筛选'\)[\s\S]*?\.onClick\(\(\) => this\.setDiscoveryExpanded\(true\)\)[\s\S]*?\.opacity\(this\.discoveryExpanded \? 0 : 1\)\s*\.enabled\(!this\.discoveryExpanded\)[\s\S]*?\.height\(this\.discoveryExpanded \? 96 : 44\)\.clip\(true\)/);
+  assert.doesNotMatch(header + page, /展开筛选|收起筛选/);
+  assert.doesNotMatch(page, /discoveryExpanded/, 'the page does not swap the header or list when the strip collapses');
+  assert.match(page, /this\.CollectionHeader\(\)/);
+  assert.match(header, /\}\s*\.width\('100%'\)\.height\(46\)\s*Row\(\{ space: 8 \}\)/);
+  assert.match(header, /\.height\(this\.isFavorites\(\) \|\| this\.discoveryExpanded \? 40 : 0\)\.clip\(true\)\s*\.enabled\(this\.isFavorites\(\) \|\| this\.discoveryExpanded\)\s*\.hitTestBehavior\(this\.isFavorites\(\) \|\| this\.discoveryExpanded \? HitTestMode\.Default : HitTestMode\.None\)\s*\.accessibilityLevel\(this\.isFavorites\(\) \|\| this\.discoveryExpanded \? 'auto' : 'no-hide-descendants'\)/);
+  assert.match(header, /\.height\(this\.isFavorites\(\) \|\| this\.discoveryExpanded \? 96 : 46\)\.clip\(true\)/);
+  assert.match(header, /\.accessibilityText\(\(this\.isFavorites\(\) \? '收藏筛选' : '壁纸频道'\) \+ label[\s\S]*?'，已选中'/);
 });
 
 test('clear returns to recommendations and selecting even the same category cancels global search', () => {
@@ -676,6 +701,176 @@ test('double tapping the active tab scrolls only the active list', () => {
   home.tab = 1; home.handleNavTap(1); h.tick(100); home.handleNavTap(1);
   home.tab = 2; home.handleNavTap(2); h.tick(100); home.handleNavTap(2);
   home.tab = 3; home.favoritesOpen = true; home.handleNavTap(3); h.tick(100); home.handleNavTap(3);
-  assert.equal(home.categoryScrollTopKey, 1);
+assert.equal(home.categoryScrollTopKey, 1);
   assert.deepEqual(events, [['catalog', 'top'], ['downloads', 'top'], ['favorites', 'top']]);
+});
+
+test('waterfall columns follow usable width and minimum card width at 390vp and 600vp', () => {
+  const h = harness(); const { home } = h;
+  home.viewportWidth = 390;
+  assert.equal(home.usableWidth(), 358);
+  assert.equal(home.columns(), '1fr 1fr', 'two columns at 390vp');
+  home.viewportWidth = 600;
+  assert.equal(home.usableWidth(), 568);
+  assert.equal(home.columns(), '1fr 1fr 1fr', 'three columns at 600vp');
+  home.category = '头像';
+  assert.equal(home.columns(), '1fr 1fr 1fr 1fr', 'avatar cards stay narrow, so 600vp carries four columns');
+  home.viewportWidth = 390;
+  assert.equal(home.columns(), '1fr 1fr', 'avatar cards at 390vp');
+  home.category = '电脑壁纸';
+  assert.equal(home.columns(), '1fr', 'desktop cards need a wide column at 390vp');
+  home.viewportWidth = 600;
+  assert.equal(home.columns(), '1fr 1fr');
+  home.tab = 1;
+  assert.equal(home.columns(), '1fr 1fr 1fr', 'other layouts keep the 156vp minimum');
+  home.safeLeft = 24; home.safeRight = 24;
+  assert.equal(home.usableWidth(), 520);
+  assert.equal(home.columns(), '1fr 1fr 1fr');
+});
+
+test('a stored manual column preference no longer changes the waterfall template', () => {
+  const h = harness(); const { home } = h;
+  home.viewportWidth = 600;
+  const adaptive = home.columns();
+  for (const settings of [
+    { gridColumns: 1, adaptiveGrid: false }, { gridColumns: 2, adaptiveGrid: false },
+    { gridColumns: 3, adaptiveGrid: false }, { gridColumns: 4, adaptiveGrid: false },
+    { gridColumns: 2, adaptiveGrid: true }
+  ]) {
+    home.settings = { ...home.settings, ...settings };
+    assert.equal(home.columns(), adaptive, `gridColumns=${settings.gridColumns} adaptive=${settings.adaptiveGrid}`);
+  }
+  assert.match(source, /private columns\(\): string \{\s*\/\/ Always layout-driven[\s\S]*?return waterfallColumnsTemplate\(this\.usableWidth\(\), preferredCardWidth\(this\.category, this\.tab\)\);/);
+  assert.doesNotMatch(method('columns'), /settings\.(gridColumns|adaptiveGrid)/);
+});
+
+const homeBalances = home => [home.remainingImages(), home.remainingVideos()];
+const homeBalanceLabels = home => homeBalances(home).map((value, i) => home.balanceLabel(['图片', '视频'][i], value));
+const homeBalanceDescriptions = home => homeBalances(home).map((value, i) => home.balanceAccessibility(['图片', '视频'][i], value));
+const accountSnapshot = (id, fields = {}) => ({ status: 'signedIn', displayName: id,
+  profileUrl: `https://qishuibizhi.com/profile/${id}`, avatar: '',
+  identityKey: `/profile/${id}`, sessionToken: 1, dialogObserved: false,
+  imageRemaining: -1, videoRemaining: -1, balancesKnown: false, ...fields });
+
+test('my page renders and announces both balances independently; zero is confirmed, missing or invalid is not', () => {
+  const { home } = harness();
+  home.receiveAccount(accountSnapshot('A', { imageRemaining: 0, videoRemaining: 21, balancesKnown: true }));
+  assert.deepEqual(homeBalances(home), [0, 21]);
+  assert.deepEqual(homeBalanceLabels(home), ['图片余额 0', '视频余额 21']);
+  assert.deepEqual(homeBalanceDescriptions(home), ['图片余额：0，来自官网个人信息', '视频余额：21，来自官网个人信息']);
+  home.receiveAccount(accountSnapshot('A', { imageRemaining: 7, videoRemaining: 0.5, balancesKnown: true }));
+  assert.deepEqual(homeBalances(home), [7, -1]);
+  assert.deepEqual(homeBalanceLabels(home), ['图片余额 7', '视频余额以官网为准']);
+  assert.deepEqual(homeBalanceDescriptions(home), ['图片余额：7，来自官网个人信息', '视频余额未确认，以官网个人信息为准']);
+  const settings = method('SettingsPage');
+  for (const [kind, getter] of [['图片', 'remainingImages'], ['视频', 'remainingVideos']]) {
+    assert.ok(settings.includes(`Text(this.balanceLabel('${kind}', this.${getter}()))`));
+    assert.ok(settings.includes(`.accessibilityText(this.balanceAccessibility('${kind}', this.${getter}()))`));
+  }
+  assert.match(settings, /Button\('官网查看'\)[\s\S]*?\.accessibilityText\('在官网查看图片与视频余额'\)[\s\S]*?this\.openPortal\(/);
+  assert.doesNotMatch(settings, /会员|VIP|推算|预估/);
+});
+
+test('every balance pair belongs to one current account snapshot; unknown, switch and logout never leak old values', () => {
+  const { home } = harness();
+  home.receiveAccount(accountSnapshot('A', { imageRemaining: 71, videoRemaining: 29, balancesKnown: true }));
+  assert.deepEqual(homeBalances(home), [71, 29]);
+  home.receiveAccount(accountSnapshot('', { status: 'unknown', identityKey: '', profileUrl: '' }));
+  assert.doesNotMatch(homeBalanceLabels(home).join(' '), /\d/, 'unknown cannot show a prior confirmed number');
+  assert.equal(home.accountUncertain, true);
+  assert.deepEqual(homeBalances(home), [-1, -1]);
+  assert.deepEqual(homeBalanceLabels(home), ['前往官网查看图片余额', '前往官网查看视频余额']);
+  home.receiveAccount(accountSnapshot('A', { videoRemaining: 0, balancesKnown: true }));
+  assert.equal(home.accountUncertain, false);
+  assert.deepEqual(homeBalances(home), [-1, 0], 'a new snapshot cannot merge with the previous image value');
+  home.receiveAccount(accountSnapshot('B', { imageRemaining: 6, balancesKnown: true }));
+  assert.equal(home.account.displayName, 'B');
+  assert.deepEqual(homeBalances(home), [6, -1], 'the switched account cannot inherit A’s video balance');
+  home.receiveAccount(accountSnapshot('C'));
+  assert.deepEqual(homeBalances(home), [-1, -1], 'an unconfirmed snapshot for another account resets both balances');
+  home.receiveAccount(accountSnapshot('C', { videoRemaining: 3, balancesKnown: true }));
+  home.receiveAccount(accountSnapshot('', { status: 'guest', identityKey: '', profileUrl: '' }));
+  assert.equal(home.account.status, 'guest');
+  assert.deepEqual(homeBalances(home), [-1, -1]);
+  assert.deepEqual(homeBalanceLabels(home), ['前往官网查看图片余额', '前往官网查看视频余额']);
+  assert.deepEqual(homeBalanceDescriptions(home), ['图片余额未知，前往官网登录查看', '视频余额未知，前往官网登录查看']);
+});
+
+test('a verified personal path retains balances until the original expiry without a dialog', async () => {
+  const { home, tick, timers, fire } = harness();
+  home.receiveAccount(accountSnapshot('A', { dialogObserved: true, balancesKnown: true, imageRemaining: 7, videoRemaining: 0 }));
+  const [original] = timers.values();
+  tick(119999);
+  home.receiveAccount(accountSnapshot('A', { displayName: 'Changed public name' }));
+  assert.deepEqual(homeBalances(home), [7, 0]);
+  assert.equal(timers.size, 1, 'a refresh replaces rather than duplicates the expiry timer');
+  const [[expiryId, expiry]] = timers;
+  assert.equal(expiry.at, original.at, 'identity observation does not extend the balance deadline');
+  assert.equal(expiry.delay, 1);
+  await fire(expiryId);
+  assert.deepEqual(homeBalances(home), [-1, -1]);
+});
+
+test('generic identity, an empty observed dialog and unknown clear balances rather than resurrecting them', () => {
+  const { home, timers } = harness();
+  const generic = { identityKey: '', profileUrl: 'https://qishuibizhi.com/me', avatar: 'https://qishuibizhi.com/avatar.png' };
+  const confirmed = { dialogObserved: true, balancesKnown: true, imageRemaining: 7, videoRemaining: 0 };
+  home.receiveAccount(accountSnapshot('A', { ...generic, ...confirmed }));
+  assert.deepEqual(homeBalances(home), [7, 0], 'current observations work even without a retainable identity');
+  home.receiveAccount(accountSnapshot('A', generic));
+  assert.deepEqual(homeBalances(home), [-1, -1], 'same generic path, name and avatar are not identity evidence');
+  assert.equal(timers.size, 0);
+  for (const invalidation of [accountSnapshot('A', { dialogObserved: true }), accountSnapshot('A', { status: 'unknown' })]) {
+    home.receiveAccount(accountSnapshot('A', confirmed));
+    home.receiveAccount(invalidation);
+    assert.deepEqual(homeBalances(home), [-1, -1]);
+    assert.equal(timers.size, 0, 'invalidating observations cancel pending expiry');
+    home.receiveAccount(accountSnapshot('A'));
+    assert.deepEqual(homeBalances(home), [-1, -1], 'the next header-only observation cannot recover the invalidated balance');
+  }
+});
+
+test('channel strip collapse keeps the WaterFlow, data source and scroller identities intact', () => {
+  const h = harness(); const { home } = h;
+  const items = [wallpaper('a'), wallpaper('b')];
+  home.searchTerm = '已提交'; home.keyword = '未提交草稿'; home.searchResults = items;
+  const dataSource = new WallpaperDataSource();
+  home.cardSource = dataSource;
+  home.updateVisibleData();
+  const writes = [];
+  const update = dataSource.update.bind(dataSource);
+  dataSource.update = next => { writes.push(next); update(next); };
+  const scroller = home.catalogScroller();
+  scroller.offset = 60;
+  const expectUnchanged = () => {
+    assert.equal(home.catalogScroller(), scroller);
+    assert.equal(home.cardSource, dataSource);
+    assert.equal(home.searchResults, items);
+    assert.equal(home.keyword, '未提交草稿');
+    assert.equal(home.searchTerm, '已提交');
+    assert.equal(home.tab, 0);
+    assert.deepEqual([dataSource.getData(0), dataSource.getData(1)], items);
+    assert.deepEqual(writes, [], 'collapse is not a data source update');
+    assert.equal(h.timers.size, 0, 'no reload is scheduled');
+    assert.deepEqual(h.scripts, []);
+  };
+  home.observeDiscoveryScroll(60, 0);
+  assert.equal(home.discoveryExpanded, false, 'a downward drag past the threshold collapses the strip');
+  assert.equal(scroller.currentOffset().yOffset, 60);
+  expectUnchanged();
+  home.observeDiscoveryScroll(-24, 0);
+  assert.equal(home.discoveryExpanded, true, 'an upward drag restores the strip');
+  assert.equal(scroller.currentOffset().yOffset, 60);
+  expectUnchanged();
+  home.observeDiscoveryScroll(60, 0);
+  assert.equal(home.discoveryExpanded, false);
+  home.handleNavTap(0); h.tick(100); home.handleNavTap(0);
+  assert.equal(home.discoveryExpanded, true, 'double tap restores the strip at the top');
+  assert.equal(scroller.currentOffset().yOffset, 0);
+  expectUnchanged();
+  const page = method('CollectionPage');
+  assert.equal([...page.matchAll(/\bWaterFlow\(/g)].length, 1);
+  assert.match(page, /WaterFlow\(\{ scroller: this\.isFavorites\(\) \? this\.favoritesScroller : this\.catalogScroller\(\), footer: this\.CollectionFooter \}\) \{\s*LazyForEach\(this\.isFavorites\(\) \? this\.favoritesSource : this\.cardSource,/);
+  assert.match(page, /\.columnsTemplate\(this\.columns\(\)\)/);
+  assert.match(page, /\.onReachStart\(\(\) => \{ if \(this\.tab === 0\) \{ this\.setDiscoveryExpanded\(true\); \} \}\)/);
 });

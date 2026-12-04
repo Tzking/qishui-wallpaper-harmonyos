@@ -7,6 +7,10 @@ class AccountSnapshot {
   displayName: string = '';
   avatar: string = '';
   profileUrl: string = '';
+  dialogObserved: boolean = false;
+  imageRemaining: number = -1;
+  videoRemaining: number = -1;
+  balancesKnown: boolean = false;
 }
 
 export class SiteAccount {
@@ -14,6 +18,22 @@ export class SiteAccount {
 
   static isTrustedUrl(url: string): boolean {
     return /^https:\/\/qishuibizhi\.com(?::443)?(?:[/?#][^\s\\]*|$)$/i.test(url);
+  }
+
+  // A dedicated public personal path needs its own identifier segment. The root,
+  // /me, login and other account-generic routes are navigation targets only and
+  // never prove that two observations are the same person.
+  static identityPath(value: string): string {
+    const match = /^https:\/\/qishuibizhi\.com(?::443)?(\/[^?#\s\\]*)/i.exec(value);
+    if (!match) { return ''; }
+    const path = match[1];
+    const segments = path.split('/').filter((part: string) => part.length > 0);
+    if (segments.length < 2) { return ''; }
+    const head = segments[0].toLowerCase();
+    if (head === 'account' || head === 'login' || head === 'signin' || head === 'signup' ||
+      head === 'register' || head === 'me' || head === 'user' || head === 'users' ||
+      head === 'help' || head === 'about') { return ''; }
+    return path.slice(0, 200);
   }
 
   // Exact public image hosts already observed on this site, never a suffix match.
@@ -32,7 +52,8 @@ export class SiteAccount {
   // Read only account identity exposed by the public responsive header.
   static buildAccountScript(): string {
     return `(() => {
-      const result = { origin: location.origin, status: 'unknown', evidence: '', displayName: '', avatar: '', profileUrl: '' };
+      const result = { origin: location.origin, status: 'unknown', evidence: '', displayName: '', avatar: '', profileUrl: '',
+        dialogObserved: false, imageRemaining: -1, videoRemaining: -1, balancesKnown: false };
       try {
         if (location.origin !== 'https://qishuibizhi.com') return JSON.stringify(result);
         const visible = (node) => {
@@ -114,6 +135,64 @@ export class SiteAccount {
             const source = image.currentSrc || image.getAttribute('src');
             result.avatar = trustedAvatar(source);
           }
+          // Balances are read only from the visible 个人信息 dialog on the same
+          // origin. Each of the two public controls is matched by its exact
+          // accessible name 图片余额：N，查看说明 / 视频余额：N，查看说明 (full or
+          // half width colon and comma). No generic class guess and no derived
+          // value is ever used; conflicting repeated labels are rejected and an
+          // absent control stays -1.
+          const hiddenChain = (node) => {
+            for (let current = node; current; current = current.parentElement) {
+              if (current.hidden || current.getAttribute('aria-hidden') === 'true') return true;
+              const currentStyle = getComputedStyle(current);
+              if (currentStyle.visibility === 'hidden' || currentStyle.opacity === '0' ||
+                (current !== node && currentStyle.display === 'none')) return true;
+            }
+            return false;
+          };
+          const normalizeDigits = (value) => value.replace(/[０-９]/g, digit => String(digit.charCodeAt(0) - 0xFF10));
+          const balanceOf = (label) => {
+            const normalized = normalizeDigits(label).replace(/，/g, ',');
+            const match = /^\\s*(图片|视频)余额\\s*[:：]\\s*([0-9]{1,6})\\s*,\\s*查看说明\\s*$/.exec(normalized.trim());
+            if (!match) return null;
+            return { kind: match[1], value: Number(match[2]) };
+          };
+          const dialogLike = Array.from(document.querySelectorAll('[role="dialog"], dialog[open]')).filter(node => {
+            if (!visible(node) || hiddenChain(node)) return false;
+            const titledBy = node.getAttribute('aria-labelledby');
+            const labelledTitle = titledBy ? titledBy.split(/\\s+/).some(id => {
+              const label = document.getElementById(id);
+              return !!(label && visible(label) && !hiddenChain(label) && (label.textContent || '').trim() === '个人信息');
+            }) : false;
+            const ariaTitle = node.getAttribute('aria-label') === '个人信息';
+            const headings = Array.from(node.querySelectorAll('h1, h2, h3, h4, [role="heading"]'))
+              .filter(label => visible(label) && !hiddenChain(label));
+            return ariaTitle || labelledTitle || headings.some(label => (label.textContent || '').trim() === '个人信息');
+          });
+          if (dialogLike.length > 0) {
+            result.dialogObserved = true;
+            // A control must belong to the identified 个人信息 dialog itself; a
+            // nested dialog inside it is a different surface and is excluded.
+            const nestedDialog = (node, dialog) => {
+              for (let current = node.parentElement; current && current !== dialog; current = current.parentElement) {
+                if (current.getAttribute('role') === 'dialog' ||
+                  (current.tagName === 'DIALOG' && current.hasAttribute('open'))) return true;
+              }
+              return false;
+            };
+            const byKind = { 图片: [], 视频: [] };
+            dialogLike.forEach(dialog => {
+              Array.from(dialog.querySelectorAll('button[aria-label], [role="button"][aria-label]')).forEach(node => {
+                if (!visible(node) || hiddenChain(node) || nestedDialog(node, dialog)) return;
+                const parsed = balanceOf(node.getAttribute('aria-label') || '');
+                if (parsed) byKind[parsed.kind].push(parsed.value);
+              });
+            });
+            const agreed = (list) => list.length > 0 && list.every(value => value === list[0]) ? list[0] : -1;
+            result.imageRemaining = agreed(byKind['图片']);
+            result.videoRemaining = agreed(byKind['视频']);
+            result.balancesKnown = result.imageRemaining >= 0 || result.videoRemaining >= 0;
+          }
         } else if (guest && !account && !mobileAccount) {
           result.status = 'guest';
           result.evidence = 'public-header-login';
@@ -125,6 +204,7 @@ export class SiteAccount {
 
   static normalize(raw: string): AccountProfile {
     const profile = new AccountProfile();
+    profile.balancesKnown = false;
     try {
       // ArkWeb versions may return a JSON string directly or quote that string once.
       let value: string = raw;
@@ -141,9 +221,23 @@ export class SiteAccount {
         profile.displayName = snapshot.displayName.trim().slice(0, 80);
         if (typeof snapshot.profileUrl === 'string' && SiteAccount.isTrustedUrl(snapshot.profileUrl)) {
           profile.profileUrl = snapshot.profileUrl;
+          profile.identityKey = SiteAccount.identityPath(snapshot.profileUrl);
         }
         if (typeof snapshot.avatar === 'string' && SiteAccount.isTrustedAvatarUrl(snapshot.avatar)) {
           profile.avatar = snapshot.avatar;
+        }
+        profile.dialogObserved = snapshot.dialogObserved === true;
+        if (snapshot.balancesKnown === true) {
+          if (typeof snapshot.imageRemaining === 'number' && Number.isInteger(snapshot.imageRemaining) &&
+            snapshot.imageRemaining >= 0 && snapshot.imageRemaining <= 999999) {
+            profile.imageRemaining = snapshot.imageRemaining;
+            profile.balancesKnown = true;
+          }
+          if (typeof snapshot.videoRemaining === 'number' && Number.isInteger(snapshot.videoRemaining) &&
+            snapshot.videoRemaining >= 0 && snapshot.videoRemaining <= 999999) {
+            profile.videoRemaining = snapshot.videoRemaining;
+            profile.balancesKnown = true;
+          }
         }
       }
     } catch (_) {}

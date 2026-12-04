@@ -157,12 +157,12 @@ test('default accent migration preserves custom colors and valid settings even i
   assert.equal((await f.restart().loadSettings(f.context)).accentColor, '#FF2442', 'a failed migration can retry');
 });
 
-test('legacy grid settings migrate to automatic and explicit manual mode survives restart', async () => {
+test('legacy grid settings migrate to automatic and an old manual count still round-trips without affecting layout', async () => {
   const f = fixture();
   injectText(f.mock, 'qishui_v2_settings', JSON.stringify({ gridColumns: 3 }));
   const migrated = await f.PreferencesStore.loadSettings(f.context);
   assert.equal(migrated.adaptiveGrid, true);
-  assert.equal(migrated.gridColumns, 3);
+  assert.equal(migrated.gridColumns, 3, 'an obsolete stored value is preserved for forward compatibility');
   migrated.adaptiveGrid = false;
   await f.PreferencesStore.saveSettings(f.context, migrated);
   const restored = await f.restart().loadSettings(f.context);
@@ -170,6 +170,20 @@ test('legacy grid settings migrate to automatic and explicit manual mode survive
   assert.equal(restored.gridColumns, 3);
   injectText(f.mock, 'qishui_v2_settings', JSON.stringify({ adaptiveGrid: 'false' }));
   assert.equal((await f.restart().loadSettings(f.context)).adaptiveGrid, true);
+});
+
+test('account balances are not persisted as settings or accepted from an old settings snapshot', async () => {
+  const f = fixture();
+  const snapshot = { account: { imageRemaining: 73, videoRemaining: 29 }, imageRemaining: 73, videoRemaining: 29 };
+  injectText(f.mock, 'qishui_v2_settings', JSON.stringify({ ...snapshot, themeMode: 'dark' }));
+  const loaded = await f.PreferencesStore.loadSettings(f.context);
+  assert.deepEqual(plain(loaded), { ...plain(new f.AppSettings()), themeMode: 'dark' });
+
+  const fresh = fixture();
+  await fresh.PreferencesStore.saveSettings(fresh.context, { ...loaded, ...snapshot });
+  assert.deepEqual(plain(await fresh.restart().loadSettings(fresh.context)), plain(loaded));
+  const stored = [...fresh.mock.committed.get('qishui_v2_settings').values()].filter(value => typeof value === 'string').join('');
+  assert.doesNotMatch(stored, /"(?:account|imageRemaining|videoRemaining)"/);
 });
 
 test('malformed JSON, wrong root type and missing chunks fall back safely', async () => {

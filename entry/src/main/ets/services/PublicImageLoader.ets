@@ -147,9 +147,36 @@ export class PublicImageLoader {
     return PublicImageLoader.schedule<ArrayBuffer>(ticket, () => PublicImageLoader.fetchBytes(key, ticket));
   }
 
-  // Preserves aspect ratio. At most 1024x1024 RGBA pixels per live consumer.
+  // Default consumer keeps the original 1024x1024 cap. The immersive detail passes
+  // `highResolution` so only that one screen decodes a larger, still bounded budget.
+  static readonly DETAIL_MAX_DIMENSION: number = 2048;
+  static readonly DETAIL_MAX_PIXELS: number = 4000000;
+
+  static decodeTarget(value: number, highResolution: boolean): number {
+    const cap = highResolution ? PublicImageLoader.DETAIL_MAX_DIMENSION : 1024;
+    return Number.isFinite(value) ? Math.max(1, Math.min(cap, value)) : 640;
+  }
+
+  static decodePixelBudget(highResolution: boolean): number {
+    return highResolution ? PublicImageLoader.DETAIL_MAX_PIXELS : 1024 * 1024;
+  }
+
+  // Scales a source inside `targetW x targetH` (never upscaling) and further
+  // shrinks the result so total RGBA pixels stay within `budget`.
+  static planDecode(sourceWidth: number, sourceHeight: number, targetW: number, targetH: number,
+    budget: number): number {
+    if (sourceWidth <= 0 || sourceHeight <= 0) { return 0; }
+    const fit = Math.min(1, targetW / sourceWidth, targetH / sourceHeight);
+    if (!(fit > 0) || budget <= 0) { return 0; }
+    const pixels = sourceWidth * fit * (sourceHeight * fit);
+    if (pixels <= budget) { return fit; }
+    return fit * Math.sqrt(budget / pixels);
+  }
+
+  // Preserves aspect ratio. Default cap is 1024x1024 RGBA pixels per live consumer;
+  // `highResolution` raises it to a bounded detail budget.
   static load(value: string, width: number, height: number,
-    ticket: PublicImageTicket = new PublicImageTicket()): Promise<image.PixelMap> {
+    ticket: PublicImageTicket = new PublicImageTicket(), highResolution: boolean = false): Promise<image.PixelMap> {
     const key = PublicImageLoader.normalize(value);
     return PublicImageLoader.schedule<image.PixelMap>(ticket, async () => {
       const bytes = await PublicImageLoader.fetchBytes(key, ticket);
@@ -162,9 +189,9 @@ export class PublicImageLoader {
         if (w <= 0 || h <= 0 || w > 20000 || h > 20000 || w * h > 50000000) {
           throw new Error('图片尺寸过大');
         }
-        const targetW = Number.isFinite(width) ? Math.max(1, Math.min(1024, width)) : 640;
-        const targetH = Number.isFinite(height) ? Math.max(1, Math.min(1024, height)) : 960;
-        const scale = Math.min(1, targetW / w, targetH / h);
+        const targetW = PublicImageLoader.decodeTarget(width, highResolution);
+        const targetH = Number.isFinite(height) ? Math.max(1, Math.min(PublicImageLoader.decodeTarget(height, highResolution), 4096)) : 960;
+        const scale = PublicImageLoader.planDecode(w, h, targetW, targetH, PublicImageLoader.decodePixelBudget(highResolution));
         const pixels = await source.createPixelMap({ desiredSize: {
           width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale))
         }, desiredPixelFormat: image.PixelMapFormat.RGBA_8888 });

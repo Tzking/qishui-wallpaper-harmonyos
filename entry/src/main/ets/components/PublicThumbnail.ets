@@ -9,6 +9,7 @@ export struct PublicThumbnail {
   @Prop decodeHeight: number = 960;
   @Prop placeholderColor: string = '#E7EBEF';
   @Prop labelColor: string = '#606B78';
+  @Prop highResolution: boolean = false;
   onOpen: () => void = () => {};
   @State private pixels: image.PixelMap | undefined = undefined;
   @State private status: string = 'idle';
@@ -48,7 +49,7 @@ export struct PublicThumbnail {
     this.status = 'loading';
     this.failure = '';
     try {
-      const pixels = await PublicImageLoader.load(this.url, this.decodeWidth, this.decodeHeight, ticket);
+      const pixels = await PublicImageLoader.load(this.url, this.decodeWidth, this.decodeHeight, ticket, this.highResolution);
       if (!this.alive || !this.visible || generation !== this.generation) {
         await pixels.release();
         return;

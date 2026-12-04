@@ -104,7 +104,7 @@ export struct WebPortal {
       });
       return task;
     };
-    this.control.dismiss = () => this.dismiss();
+    this.control.dismiss = () => this.closing ? Promise.resolve() : this.dismiss();
     this.control.refreshAccount = (reload?: boolean) => reload ? this.reloadAccount() : this.refreshAccount();
     this.control.openAccount = () => {
       this.control.navigate(SiteAccount.LOGIN_URL);
@@ -440,7 +440,11 @@ export struct WebPortal {
 
   private async dismiss(): Promise<void> {
     // Home must await this before replacing the login document with the catalog.
-    await this.refreshAccount();
+    this.stopAccountObservation();
+    this.invalidateAccount();
+    const controller = this.activeController();
+    const generation = this.accountGeneration;
+    await this.checkAccount(controller, generation);
     await this.persistSession();
     await this.closePopup();
   }

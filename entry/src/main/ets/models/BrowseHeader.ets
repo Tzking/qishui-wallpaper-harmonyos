@@ -18,6 +18,24 @@ export function solidAccent(color: string): string {
   return color.toUpperCase() === '#FF2442' ? '#C91D36' : color;
 }
 
+// Adaptive waterfall column count: driven purely by the usable width and the
+// minimum card width, never by a stored manual column preference.
+export function waterfallColumnCount(available: number, preferredWidth: number): number {
+  const gap = 10;
+  if (!Number.isFinite(available) || !Number.isFinite(preferredWidth) || preferredWidth <= 0) { return 1; }
+  return Math.max(1, Math.min(8, Math.floor((Math.max(1, available) + gap) / (preferredWidth + gap))));
+}
+
+export function waterfallColumnsTemplate(available: number, preferredWidth: number): string {
+  return '1fr '.repeat(waterfallColumnCount(available, preferredWidth)).trim();
+}
+
+export function preferredCardWidth(category: string, tab: number): number {
+  if (tab === 0 && category === '电脑壁纸') { return 216; }
+  if (tab === 0 && category === '头像') { return 128; }
+  return 156;
+}
+
 export function solidAccentInk(color: string): string {
   const hex = solidAccent(color).slice(1);
   const red = linearChannel(parseInt(hex.slice(0, 2), 16));

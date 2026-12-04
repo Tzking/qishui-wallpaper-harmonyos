@@ -8,8 +8,24 @@ const read = p => readFileSync(new URL(`../entry/src/main/ets/${p}`, import.meta
 test('My page uses theme-independent, high-contrast text and fill for default red capsules', () => {
   const home = read('components/Home.ets');
   const settings = home.slice(home.indexOf('private SettingsPage()'), home.indexOf('private DetailPage()'));
-  assert.equal(settings.match(/solidAccent\(this.settings.accentColor\)/g)?.length, 4);
-  assert.equal(settings.match(/solidAccentInk\(this.settings.accentColor\)/g)?.length, 4);
+  // Check each surviving accent capsule, not the total number of helper calls.
+  const buttons = [...settings.matchAll(/^\s*Button\(([^\r\n]*)\r?\n((?:[ \t]+\.[^\r\n]*\r?\n)*)/gm)];
+  const capsule = (label, declaration) => {
+    const matches = buttons.filter(([, start]) => declaration.test(start));
+    assert.equal(matches.length, 1, `Find exactly one ${label} button declaration`);
+    return matches[0][1] + matches[0][2];
+  };
+  for (const [label, declaration] of [
+    ['account management / login', /^this\.account\.status === 'signedIn' \? '管理账号' : '官网登录'\)/],
+    ['apply accent color', /^'应用'\)/]
+  ]) {
+    const button = capsule(label, declaration);
+    assert.match(button, /\.backgroundColor\(solidAccent\(this\.settings\.accentColor\)\)/, `${label}: contrast-safe fill`);
+    assert.match(button, /\.fontColor\(solidAccentInk\(this\.settings\.accentColor\)\)/, `${label}: matching ink`);
+  }
+  const theme = capsule('theme selector', /^mode === 'system' \? '跟随系统'/);
+  assert.match(theme, /\.backgroundColor\(this\.settings\.themeMode === mode \? solidAccent\(this\.settings\.accentColor\) : this\.pageBackground\(\)\)/);
+  assert.match(theme, /\.fontColor\(this\.settings\.themeMode === mode \? solidAccentInk\(this\.settings\.accentColor\) : this\.foreground\(\)\)/);
   const model = read('models/BrowseHeader.ets');
   const colors = model.slice(model.indexOf('export function solidAccent'));
   const js = stripTypeScriptTypes(colors.replaceAll('export function', 'function'), { mode: 'transform' });

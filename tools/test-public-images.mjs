@@ -195,3 +195,18 @@ test('LRU entry cap evicts oldest URL and never retains unbounded catalog entrie
   await loader.bytes(address(0));
   assert.equal(state.requests.length, 51);
 });
+
+test('detail high-resolution budget decodes above the default cap without changing list consumers', async () => {
+  const { state, PublicImageLoader: loader } = fixture();
+  const pixels = await loader.load(address(2), 2048, 2048, undefined, true);
+  assert.deepEqual(state.desired.at(-1), { width: 1024, height: 2048 });
+  assert.ok(state.desired.at(-1).width * state.desired.at(-1).height <= 4000000);
+  await pixels.release();
+  const list = await loader.load(address(3), 10000, 10000);
+  assert.deepEqual(state.desired.at(-1), { width: 512, height: 1024 });
+  await list.release();
+  assert.equal(loader.decodeTarget(9999, true), 2048);
+  assert.equal(loader.decodeTarget(9999, false), 1024);
+  assert.equal(loader.decodePixelBudget(true), 4000000);
+  assert.equal(loader.decodePixelBudget(false), 1048576);
+});
