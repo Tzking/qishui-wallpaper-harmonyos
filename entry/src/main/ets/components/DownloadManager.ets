@@ -1,6 +1,28 @@
 import { common } from '@kit.AbilityKit';
 import { DownloadRecord, DownloadStore } from '../services/DownloadStore';
 
+class DownloadDataSource implements IDataSource {
+  private records: DownloadRecord[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number { return this.records.length; }
+  getData(index: number): DownloadRecord { return this.records[index]; }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) { this.listeners.push(listener); }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index = this.listeners.indexOf(listener);
+    if (index >= 0) { this.listeners.splice(index, 1); }
+  }
+
+  update(records: DownloadRecord[]): void {
+    this.records = records;
+    this.listeners.forEach((listener: DataChangeListener) => listener.onDataReloaded());
+  }
+}
+
 @Component
 export struct DownloadManager {
   @Prop @Watch('recordsChanged') records: DownloadRecord[] = [];
@@ -19,12 +41,17 @@ export struct DownloadManager {
   @State private deleting: boolean = false;
   @State private status: string = '';
 
+  private source: DownloadDataSource = new DownloadDataSource();
+
+  aboutToAppear(): void { this.source.update(this.records); }
+
   private foreground(): string { return this.dark ? '#F3F5F8' : '#182230'; }
   private secondary(): string { return this.dark ? '#A7B0BE' : '#697586'; }
   private accentWash(): string { return `#${this.dark ? '26' : '14'}${this.accentColor.slice(1)}`; }
   private isVideo(record: DownloadRecord): boolean { return /\.mp4$/i.test(record.name) || /\.mp4$/i.test(record.path); }
 
   private recordsChanged(): void {
+    this.source.update(this.records);
     const available = this.records.map((record: DownloadRecord) => record.path);
     this.selected = this.selected.filter((path: string) => available.includes(path));
   }
@@ -164,7 +191,7 @@ export struct DownloadManager {
         }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding({ bottom: this.bottomInset })
       } else {
         List({ space: 10, scroller: this.scroller }) {
-          ForEach(this.records, (record: DownloadRecord) => {
+          LazyForEach(this.source, (record: DownloadRecord) => {
             ListItem() { this.FileRow(record) }
           }, (record: DownloadRecord) => record.path)
           ListItem() {
