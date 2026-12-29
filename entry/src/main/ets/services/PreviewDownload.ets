@@ -22,16 +22,16 @@ export class PreviewDownload {
           const filePath = DownloadStore.createPath(context, `${item.title || '汽水壁纸'}_预览.jpg`);
           const partial = `${filePath}.part`;
           try {
-            const file = fs.openSync(partial, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+            const file: fs.File = await fs.open(partial, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
             try {
-              const written = fs.writeSync(file.fd, bytes);
+              const written: number = await fs.write(file.fd, bytes);
               if (written !== bytes.byteLength) { throw new Error('预览写入不完整'); }
             } finally {
-              fs.closeSync(file);
+              await fs.close(file);
             }
-            fs.renameSync(partial, filePath);
+            await fs.rename(partial, filePath);
           } catch (error) {
-            try { if (fs.accessSync(partial)) { fs.unlinkSync(partial); } } catch (_) {}
+            try { await fs.unlink(partial); } catch (_) {}
             throw error as Error;
           }
         } finally {
